@@ -69,6 +69,9 @@ sealed interface Screen {
     /** 密钥库：一把钥匙可被多台主机引用 */
     data object Keys : Screen
 
+    /** 主机配置导入与导出 */
+    data object HostTransfer : Screen
+
     data object About : Screen
 }
 
@@ -120,6 +123,7 @@ class Navigator(initial: List<Screen> = listOf(Screen.Home)) {
                         is Screen.Settings -> "settings"
                         is Screen.Overview -> "overview"
                         is Screen.Keys -> "keys"
+                        is Screen.HostTransfer -> "hostTransfer"
                         is Screen.About -> "about"
                         is Screen.Monitor -> "monitor:${screen.hostId}"
                         is Screen.Forward -> "forward:${screen.hostId}"
@@ -141,6 +145,7 @@ class Navigator(initial: List<Screen> = listOf(Screen.Home)) {
                         s == "settings" -> Screen.Settings
                         s == "overview" -> Screen.Overview
                         s == "keys" -> Screen.Keys
+                        s == "hostTransfer" -> Screen.HostTransfer
                         s == "about" -> Screen.About
                         s.startsWith("monitor:") -> Screen.Monitor(s.removePrefix("monitor:"))
                         s.startsWith("forward:") -> Screen.Forward(s.removePrefix("forward:"))

@@ -61,6 +61,8 @@ import net.lighttools.lightmux.ui.keys.KeysViewModel
 import net.lighttools.lightmux.ui.settings.SettingsScreen
 import net.lighttools.lightmux.ui.settings.SettingsViewModel
 import net.lighttools.lightmux.ui.terminal.TerminalScreen
+import net.lighttools.lightmux.ui.transfer.HostTransferScreen
+import net.lighttools.lightmux.ui.transfer.HostTransferViewModel
 import net.lighttools.lightmux.ui.web.WebScreen
 import net.lighttools.lightmux.ui.web.WebViewModel
 import net.lighttools.lightmux.update.Repo
@@ -370,6 +372,7 @@ fun LightmuxRoot() {
                     onBack = { nav.pop() },
                     onOpenAbout = { nav.push(Screen.About) },
                     onOpenKeys = { nav.push(Screen.Keys) },
+                    onOpenTransfer = { nav.push(Screen.HostTransfer) },
                     onOpenProject = { openUrl(context, Repo.HOME_URL) },
                 )
             }
@@ -411,6 +414,11 @@ fun LightmuxRoot() {
             is Screen.Keys -> {
                 val vm = rememberVm { KeysViewModel(app.keyStore, app.hostStore) }
                 KeysScreen(vm = vm, onBack = { nav.pop() })
+            }
+
+            is Screen.HostTransfer -> {
+                val vm = rememberVm { HostTransferViewModel(app.hostStore, app.keyStore) }
+                HostTransferScreen(vm = vm, onBack = { nav.pop() })
             }
 
             is Screen.About -> AboutScreen(
@@ -562,6 +570,10 @@ private fun HomeRoute(vm: HomeViewModel, nav: Navigator, onNavigate: () -> Unit 
         },
         onOpenSettings = {
             nav.push(Screen.Settings)
+            onNavigate()
+        },
+        onOpenTransfer = {
+            nav.push(Screen.HostTransfer)
             onNavigate()
         },
     )

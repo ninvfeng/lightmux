@@ -57,6 +57,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.LocalMinimumInteractiveComponentSize
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
@@ -125,6 +126,7 @@ fun HomeScreen(
     onOpenForward: (hostId: String) -> Unit,
     onOpenOverview: () -> Unit,
     onOpenSettings: () -> Unit,
+    onOpenTransfer: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val hosts by vm.hosts.collectAsState()
@@ -198,12 +200,19 @@ fun HomeScreen(
             }
 
             if (hosts.isEmpty()) {
-                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Column(
+                    modifier = Modifier.fillMaxSize().padding(32.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterVertically),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
                     Text(
                         text = stringResource(R.string.hosts_empty),
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
+                    OutlinedButton(onClick = onOpenTransfer) {
+                        Text(stringResource(R.string.home_import_hosts))
+                    }
                 }
                 return@Column
             }

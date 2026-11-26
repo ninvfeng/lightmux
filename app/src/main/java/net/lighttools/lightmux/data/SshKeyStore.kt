@@ -34,6 +34,19 @@ class SshKeyStore(private val context: Context) {
         if (index >= 0) list.toMutableList().also { it[index] = key } else list + key
     }
 
+    /** 批量按 [SshKey.id] 覆盖或追加，单次事务落盘。 */
+    suspend fun upsertAll(incoming: List<SshKey>) {
+        if (incoming.isEmpty()) return
+        mutate { list ->
+            val result = list.toMutableList()
+            for (key in incoming) {
+                val index = result.indexOfFirst { it.id == key.id }
+                if (index >= 0) result[index] = key else result += key
+            }
+            result
+        }
+    }
+
     /**
      * 删除。引用它的主机不在这里连带修改——那些主机会退化成「凭据丢了」，
      * 走的是和密文解不开同一条提示路径（见 [HostStore.decodeAuth]）。

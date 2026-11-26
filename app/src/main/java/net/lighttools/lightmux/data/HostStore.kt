@@ -44,6 +44,19 @@ class HostStore(private val context: Context, private val keyStore: SshKeyStore)
         if (index >= 0) list.toMutableList().also { it[index] = host } else list + host
     }
 
+    /** 批量按 [Host.id] 覆盖或追加，单次事务落盘。 */
+    suspend fun upsertAll(incoming: List<Host>) {
+        if (incoming.isEmpty()) return
+        mutate { list ->
+            val result = list.toMutableList()
+            for (host in incoming) {
+                val index = result.indexOfFirst { it.id == host.id }
+                if (index >= 0) result[index] = host else result += host
+            }
+            result
+        }
+    }
+
     suspend fun delete(id: String) = mutate { list -> list.filterNot { it.id == id } }
 
     suspend fun replaceAll(hosts: List<Host>) = mutate { hosts }

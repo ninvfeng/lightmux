@@ -401,4 +401,40 @@
     <string name="settings_background">后台联网</string>
     <string name="settings_background_restricted">受限——切后台会断连，点这里允许</string>
     <string name="settings_background_allowed">已允许。若仍会断，去系统「电源管理」打开「完全后台行为」</string>
+
+    <!-- 主机导入与导出 -->
+    <string name="settings_transfer_value">导出或导入主机配置与密钥，换机后直接可用</string>
+    <string name="home_import_hosts">从备份导入主机</string>
+    <string name="transfer_title">主机导入与导出</string>
+    <string name="transfer_section_import">导入</string>
+    <string name="transfer_import_hint">选择从另一台设备导出的 lightmux 配置文件，含密钥与密码时导入后可直接连接</string>
+    <string name="transfer_import_pick">选择配置文件导入…</string>
+    <string name="transfer_section_export">导出</string>
+    <string name="transfer_select_all">全选</string>
+    <string name="transfer_deselect_all">取消全选</string>
+    <string name="transfer_include_credentials">包含密钥与密码</string>
+    <string name="transfer_include_credentials_on">将明文导出密码及私钥（含密钥库引用），导入后可直接连接；请妥善保管并及时删除</string>
+    <string name="transfer_include_credentials_off">仅导出主机地址、端口与用户名，不包含密码与私钥</string>
+    <string name="transfer_export_empty">还没有主机可导出</string>
+    <string name="transfer_export_action">导出已选主机（%1$d）</string>
+    <string name="transfer_missing_jump_hint">依赖跳板机「%1$s」（未选中）</string>
+    <string name="transfer_export_failed">导出失败，无法写入所选文件</string>
+    <string name="transfer_error_unreadable">这个文件读不了，或体积超过上限</string>
+    <string name="transfer_error_invalid">这不是有效的 lightmux 主机配置文件</string>
+    <string name="transfer_error_version">配置文件版本高于当前应用，请先升级 lightmux</string>
+    <string name="transfer_error_empty">配置文件里没有可导入的主机</string>
+    <string name="transfer_exported_with_creds">已导出 %1$d 台主机（含密钥与密码）</string>
+    <string name="transfer_exported_no_creds">已导出 %1$d 台主机（不含凭据）</string>
+    <string name="transfer_imported_all_skipped">这 %1$d 台主机都已存在，未做改动</string>
+    <string name="transfer_imported_full">已导入 %1$d 台主机、%2$d 把密钥，跳过 %3$d 台已有主机</string>
+    <string name="transfer_imported_with_keys">已导入 %1$d 台主机、%2$d 把密钥</string>
+    <string name="transfer_imported_with_skipped">已导入 %1$d 台主机，跳过 %2$d 台已有主机</string>
+    <string name="transfer_imported_simple">已导入 %1$d 台主机</string>
+    <string name="transfer_import_preview_title">确认导入</string>
+    <string name="transfer_import_summary_with_keys">包含 %1$d 台主机与 %2$d 把密钥，导入后可直接连接</string>
+    <string name="transfer_import_summary_with_creds">包含 %1$d 台主机及凭据，导入后可直接连接</string>
+    <string name="transfer_import_summary_no_creds">包含 %1$d 台主机（不含密钥与密码，导入后需重新填写凭据）</string>
+    <string name="transfer_overwrite_existing">覆盖本机已有的 %1$d 台主机</string>
+    <string name="transfer_import_confirm">导入</string>
+    <string name="transfer_host_exists_tag">已存在</string>
 </resources>

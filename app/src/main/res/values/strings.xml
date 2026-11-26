@@ -410,4 +410,40 @@
     <string name="settings_background">Background activity</string>
     <string name="settings_background_restricted">Restricted — connections drop in the background. Tap to allow.</string>
     <string name="settings_background_allowed">Allowed. If connections still drop, turn on unrestricted background activity in the system power settings.</string>
+
+    <!-- 主机导入与导出 -->
+    <string name="settings_transfer_value">Export or import hosts and keys to use directly on another phone</string>
+    <string name="home_import_hosts">Import hosts from backup</string>
+    <string name="transfer_title">Import &amp; export hosts</string>
+    <string name="transfer_section_import">Import</string>
+    <string name="transfer_import_hint">Pick a lightmux config file exported from another device. If keys and passwords are included, hosts work right away.</string>
+    <string name="transfer_import_pick">Import from file…</string>
+    <string name="transfer_section_export">Export</string>
+    <string name="transfer_select_all">Select all</string>
+    <string name="transfer_deselect_all">Deselect all</string>
+    <string name="transfer_include_credentials">Include keys &amp; passwords</string>
+    <string name="transfer_include_credentials_on">Exports plaintext passwords and private keys (including managed keys) so another phone can connect directly. Keep the file safe and delete it after transfer.</string>
+    <string name="transfer_include_credentials_off">Exports hostnames, ports, and usernames only — no keys or passwords.</string>
+    <string name="transfer_export_empty">No hosts to export yet</string>
+    <string name="transfer_export_action">Export selected (%1$d)</string>
+    <string name="transfer_missing_jump_hint">Uses jump host “%1$s” (not selected)</string>
+    <string name="transfer_export_failed">Export failed. Could not write to the chosen file.</string>
+    <string name="transfer_error_unreadable">Could not read this file, or it is too large.</string>
+    <string name="transfer_error_invalid">This is not a valid lightmux host config file.</string>
+    <string name="transfer_error_version">This file was created by a newer version of lightmux. Update the app first.</string>
+    <string name="transfer_error_empty">No hosts found in this config file.</string>
+    <string name="transfer_exported_with_creds">Exported %1$d host(s) with keys &amp; passwords</string>
+    <string name="transfer_exported_no_creds">Exported %1$d host(s) without credentials</string>
+    <string name="transfer_imported_all_skipped">All %1$d host(s) already exist — nothing changed</string>
+    <string name="transfer_imported_full">Imported %1$d host(s) and %2$d key(s), skipped %3$d existing</string>
+    <string name="transfer_imported_with_keys">Imported %1$d host(s) and %2$d key(s)</string>
+    <string name="transfer_imported_with_skipped">Imported %1$d host(s), skipped %2$d existing</string>
+    <string name="transfer_imported_simple">Imported %1$d host(s)</string>
+    <string name="transfer_import_preview_title">Confirm import</string>
+    <string name="transfer_import_summary_with_keys">Includes %1$d host(s) and %2$d key(s), ready to connect right away.</string>
+    <string name="transfer_import_summary_with_creds">Includes %1$d host(s) with credentials, ready to connect right away.</string>
+    <string name="transfer_import_summary_no_creds">Includes %1$d host(s) without keys or passwords — you will need to enter credentials after import.</string>
+    <string name="transfer_overwrite_existing">Overwrite %1$d existing host(s) on this device</string>
+    <string name="transfer_import_confirm">Import</string>
+    <string name="transfer_host_exists_tag">Exists</string>
 </resources>
