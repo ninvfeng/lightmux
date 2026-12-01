@@ -19,6 +19,10 @@ import net.lighttools.lightmux.data.SettingsStore
 import net.lighttools.lightmux.data.SshKeyStore
 import net.lighttools.lightmux.forward.ForwardManager
 import net.lighttools.lightmux.monitor.MonitorRepository
+import net.lighttools.lightmux.ops.AiConfigStore
+import net.lighttools.lightmux.ops.OpsAudit
+import net.lighttools.lightmux.ops.OpsRunner
+import net.lighttools.lightmux.ops.PluginRepository
 import net.lighttools.lightmux.session.NetworkWatcher
 import net.lighttools.lightmux.session.SessionManager
 import net.lighttools.lightmux.sftp.SftpRepository
@@ -112,6 +116,19 @@ class LightmuxApp : Application() {
      * 而不是被迫把 lightmux 停在转发页上。连接也自己管，理由见 [net.lighttools.lightmux.forward.ForwardManager]。
      */
     val forwardManager: ForwardManager by lazy { ForwardManager(hostStore, execPool, scope) }
+
+    /** 运维插件库：内置插件 + 企业自建导入的插件。 */
+    val pluginRepository: PluginRepository by lazy { PluginRepository(this) }
+
+    val opsAudit: OpsAudit by lazy { OpsAudit(this) }
+
+    /**
+     * 插件的远端执行器。任务轮询挂在进程作用域上：离开面板、切到终端再回来，任务和日志都还在。
+     * 远端任务本身是 setsid 脱离的，进程被杀也不影响服务器上的安装，只是回来后看不到这次的日志。
+     */
+    val opsRunner: OpsRunner by lazy { OpsRunner(execPool, pluginRepository, opsAudit, scope) }
+
+    val aiConfigStore: AiConfigStore by lazy { AiConfigStore(this) }
 
     /**
      * 有没有「必须让进程活着」的活儿。前台服务的开关看它。

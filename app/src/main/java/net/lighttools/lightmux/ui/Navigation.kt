@@ -73,6 +73,18 @@ sealed interface Screen {
     data object HostTransfer : Screen
 
     data object About : Screen
+
+    /**
+     * 运维插件库。hostId 非空 = 从主机菜单进来，点插件进它在这台主机上的面板；
+     * 为空 = 从设置进来，只做管理（导入、热重载、删除、复制开发提示词）。
+     */
+    data class OpsPlugins(val hostId: String?) : Screen
+
+    /** 某个插件在某台主机上的专属面板。 */
+    data class OpsPanel(val hostId: String, val pluginId: String) : Screen
+
+    /** AI 诊断用的接口配置。 */
+    data object OpsAiSettings : Screen
 }
 
 /**
@@ -125,6 +137,9 @@ class Navigator(initial: List<Screen> = listOf(Screen.Home)) {
                         is Screen.Keys -> "keys"
                         is Screen.HostTransfer -> "hostTransfer"
                         is Screen.About -> "about"
+                        is Screen.OpsAiSettings -> "opsAi"
+                        is Screen.OpsPlugins -> "opsPlugins:${screen.hostId.orEmpty()}"
+                        is Screen.OpsPanel -> "opsPanel:${screen.hostId}:${screen.pluginId}"
                         is Screen.Monitor -> "monitor:${screen.hostId}"
                         is Screen.Forward -> "forward:${screen.hostId}"
                         is Screen.HostEdit -> if (screen.duplicate) "hostCopy:${screen.hostId.orEmpty()}"
@@ -147,6 +162,13 @@ class Navigator(initial: List<Screen> = listOf(Screen.Home)) {
                         s == "keys" -> Screen.Keys
                         s == "hostTransfer" -> Screen.HostTransfer
                         s == "about" -> Screen.About
+                        s == "opsAi" -> Screen.OpsAiSettings
+                        s.startsWith("opsPlugins:") -> Screen.OpsPlugins(s.removePrefix("opsPlugins:").ifEmpty { null })
+                        s.startsWith("opsPanel:") -> {
+                            // 插件 id 不含冒号（见 PluginParser.ID），主机 id 是 UUID，同样不含
+                            val parts = s.removePrefix("opsPanel:").split(':')
+                            if (parts.size == 2) Screen.OpsPanel(parts[0], parts[1]) else null
+                        }
                         s.startsWith("monitor:") -> Screen.Monitor(s.removePrefix("monitor:"))
                         s.startsWith("forward:") -> Screen.Forward(s.removePrefix("forward:"))
                         s.startsWith("web:") -> Screen.Web(s.removePrefix("web:"))

@@ -1,0 +1,80 @@
+package net.lighttools.lightmux.ops
+
+import java.io.ByteArrayInputStream
+import java.io.IOException
+import java.util.zip.ZipInputStream
+
+/**
+ * 把「一堆文件」规整成一个插件包：找清单、去掉外层目录、丢掉杂物、确认都是文本。
+ *
+ * 压缩包、目录、服务器目录三种导入方式都先变成「相对路径 → 字节」再走这里，
+ * 规则只有一份。纯逻辑，可单测。
+ */
+object PluginPackage {
+
+    /** 规整结果：清单原文 + 其余文本文件 + 被跳过的文件说明。 */
+    data class Normalized(val manifest: String, val files: Map<String, String>, val skipped: List<String>)
+
+    class PackageException(message: String) : IOException(message)
+
+    const val MAX_ENTRIES = 500
+    const val MAX_RAW_BYTES = 8 * 1024 * 1024
+
+    /** 打包工具和系统顺手塞进来的东西，不是插件的一部分。 */
+    private fun isJunk(path: String): Boolean {
+        val parts = path.split('/')
+        return parts.any { it.startsWith(".") || it == "__MACOSX" || it == "node_modules" } ||
+            parts.last() in setOf("Thumbs.db", "desktop.ini")
+    }
+
+    fun normalize(raw: Map<String, ByteArray>): Normalized {
+        val entries = raw.filterKeys { !isJunk(it.trimStart('/')) }.mapKeys { it.key.trimStart('/') }
+        // 允许清单不在根上：「把整个文件夹压缩」得到的 zip 外面多套一层目录，这是最常见的打包方式
+        val manifestPath = entries.keys.filter { it == PluginParser.MANIFEST || it.endsWith("/" + PluginParser.MANIFEST) }
+            .minByOrNull { it.count { c -> c == '/' } }
+            ?: throw PackageException("包里找不到 ${PluginParser.MANIFEST}")
+        val prefix = manifestPath.removeSuffix(PluginParser.MANIFEST)
+        val skipped = mutableListOf<String>()
+        val files = LinkedHashMap<String, String>()
+        var manifest: String? = null
+        entries.forEach { (path, bytes) ->
+            if (!path.startsWith(prefix)) { skipped += "$path（不在插件目录内）"; return@forEach }
+            val rel = path.removePrefix(prefix)
+            if (rel.isEmpty() || rel.endsWith("/")) return@forEach
+            val text = decodeText(bytes)
+            if (text == null) { skipped += "$rel（不是 UTF-8 文本，插件只收脚本与模板）"; return@forEach }
+            if (rel == PluginParser.MANIFEST) manifest = text else files[rel] = text
+        }
+        return Normalized(manifest ?: throw PackageException("${PluginParser.MANIFEST} 读取失败"), files, skipped)
+    }
+
+    /** 含 NUL 或解不成合法 UTF-8 的当二进制。去掉 BOM：Windows 记事本存的脚本带它，远端 sh 会把它当命令名。 */
+    fun decodeText(bytes: ByteArray): String? {
+        if (bytes.any { it == 0.toByte() }) return null
+        val decoder = Charsets.UTF_8.newDecoder()
+        val text = runCatching { decoder.decode(java.nio.ByteBuffer.wrap(bytes)).toString() }.getOrNull() ?: return null
+        // 同理去掉 CRLF：Windows 上编辑过的脚本在 sh 里会报 `$'\r': command not found`
+        return text.removePrefix("\uFEFF").replace("\r\n", "\n")
+    }
+
+    fun unzip(bytes: ByteArray): Map<String, ByteArray> {
+        val out = LinkedHashMap<String, ByteArray>()
+        var total = 0L
+        ZipInputStream(ByteArrayInputStream(bytes)).use { zip ->
+            while (true) {
+                val entry = zip.nextEntry ?: break
+                if (entry.isDirectory) continue
+                val name = entry.name.replace('\\', '/')
+                // zip slip：条目名带 .. 的一律拒收
+                if (name.split('/').any { it == ".." }) throw PackageException("压缩包里有非法路径：$name")
+                if (out.size >= MAX_ENTRIES) throw PackageException("压缩包文件数超过 $MAX_ENTRIES")
+                val data = zip.readBytes()
+                total += data.size
+                if (total > MAX_RAW_BYTES) throw PackageException("压缩包解开后超过 ${MAX_RAW_BYTES / 1024 / 1024}MB")
+                out[name] = data
+            }
+        }
+        if (out.isEmpty()) throw PackageException("压缩包是空的或不是 zip 格式")
+        return out
+    }
+}

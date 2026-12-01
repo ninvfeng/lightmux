@@ -70,6 +70,16 @@ class ExecPool(
         }
 
     /**
+     * 只借一条连接的引用，**拿到就放锁**。
+     *
+     * 给运维插件的长命令用：[withConnection] 在 block 跑完前一直攥着这台主机的锁，
+     * 一个跑一分钟的检查脚本会把 tmux 探测和监控采集全堵住。channel 的开启本身由
+     * [SshConnection] 的 channelLock 串行，锁外并发开 channel 是安全的（同 `forward()` 的做法）。
+     * 取连接的规则（复用、MFA 闸门）与 [withConnection] 完全相同。
+     */
+    suspend fun lease(host: Host): SshConnection = withConnection(host) { it }
+
+    /**
      * 放掉为这台主机拨的连接。
      *
      * **只关自己拨的那条**：终端会话和文件页的连接都不在池子里，这里关不到——

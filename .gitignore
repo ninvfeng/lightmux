@@ -28,3 +28,4 @@ keystore.properties
 
 # 内部文档
 /ARCHITECTURE.md
+/docs/ops-plugin-architecture.md

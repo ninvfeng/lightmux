@@ -61,6 +61,12 @@ import net.lighttools.lightmux.ui.keys.KeysViewModel
 import net.lighttools.lightmux.ui.settings.SettingsScreen
 import net.lighttools.lightmux.ui.settings.SettingsViewModel
 import net.lighttools.lightmux.ui.terminal.TerminalScreen
+import net.lighttools.lightmux.ui.ops.AiSettingsScreen
+import net.lighttools.lightmux.ui.ops.AiSettingsViewModel
+import net.lighttools.lightmux.ui.ops.OpsPanelScreen
+import net.lighttools.lightmux.ui.ops.OpsPanelViewModel
+import net.lighttools.lightmux.ui.ops.OpsPluginsScreen
+import net.lighttools.lightmux.ui.ops.OpsPluginsViewModel
 import net.lighttools.lightmux.ui.transfer.HostTransferScreen
 import net.lighttools.lightmux.ui.transfer.HostTransferViewModel
 import net.lighttools.lightmux.ui.web.WebScreen
@@ -373,6 +379,7 @@ fun LightmuxRoot() {
                     onOpenAbout = { nav.push(Screen.About) },
                     onOpenKeys = { nav.push(Screen.Keys) },
                     onOpenTransfer = { nav.push(Screen.HostTransfer) },
+                    onOpenOps = { nav.push(Screen.OpsPlugins(null)) },
                     onOpenProject = { openUrl(context, Repo.HOME_URL) },
                 )
             }
@@ -419,6 +426,45 @@ fun LightmuxRoot() {
             is Screen.HostTransfer -> {
                 val vm = rememberVm { HostTransferViewModel(app.hostStore, app.keyStore) }
                 HostTransferScreen(vm = vm, onBack = { nav.pop() })
+            }
+
+            is Screen.OpsPlugins -> {
+                val vm = rememberVm { OpsPluginsViewModel(app.pluginRepository, app.opsAudit) }
+                val hosts by app.hostStore.hosts.collectAsState(initial = emptyList())
+                val hostName = screen.hostId?.let { id -> hosts.firstOrNull { it.id == id }?.name }
+                OpsPluginsScreen(
+                    vm = vm,
+                    hostName = hostName,
+                    onBack = { nav.pop() },
+                    onOpenPlugin = screen.hostId?.let { hostId -> { pluginId -> nav.push(Screen.OpsPanel(hostId, pluginId)) } },
+                    onOpenAiSettings = { nav.push(Screen.OpsAiSettings) },
+                )
+            }
+
+            is Screen.OpsPanel -> {
+                // 按 主机 × 插件 分键：同一个插件在两台机器上的读数、任务、AI 结论各是各的
+                val vm = rememberVm("opsPanel:${screen.hostId}:${screen.pluginId}") {
+                    OpsPanelViewModel(
+                        hostStore = app.hostStore,
+                        plugins = app.pluginRepository,
+                        runner = app.opsRunner,
+                        aiStore = app.aiConfigStore,
+                        sessions = app.sessionManager,
+                        hostId = screen.hostId,
+                        pluginId = screen.pluginId,
+                    )
+                }
+                OpsPanelScreen(
+                    vm = vm,
+                    onBack = { nav.pop() },
+                    onOpenTerminal = { nav.switchToTerminal(it) },
+                    onOpenAiSettings = { nav.push(Screen.OpsAiSettings) },
+                )
+            }
+
+            is Screen.OpsAiSettings -> {
+                val vm = rememberVm { AiSettingsViewModel(app.aiConfigStore) }
+                AiSettingsScreen(vm = vm, onBack = { nav.pop() })
             }
 
             is Screen.About -> AboutScreen(
@@ -574,6 +620,10 @@ private fun HomeRoute(vm: HomeViewModel, nav: Navigator, onNavigate: () -> Unit 
         },
         onOpenTransfer = {
             nav.push(Screen.HostTransfer)
+            onNavigate()
+        },
+        onOpenOps = {
+            nav.push(Screen.OpsPlugins(it))
             onNavigate()
         },
     )

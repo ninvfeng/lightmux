@@ -33,6 +33,7 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.Extension
 import androidx.compose.material.icons.filled.Dashboard
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.KeyboardArrowDown
@@ -127,6 +128,7 @@ fun HomeScreen(
     onOpenOverview: () -> Unit,
     onOpenSettings: () -> Unit,
     onOpenTransfer: () -> Unit,
+    onOpenOps: (hostId: String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val hosts by vm.hosts.collectAsState()
@@ -294,6 +296,7 @@ fun HomeScreen(
                                 onOpenMonitor = { onOpenMonitor(host.id) },
                                 onOpenFiles = { onOpenFiles(host.id) },
                                 onOpenForward = { onOpenForward(host.id) },
+                                onOpenOps = { onOpenOps(host.id) },
                                 onEditHost = { onEditHost(host.id) },
                                 onDuplicateHost = { onDuplicateHost(host.id) },
                                 onDeleteHost = { pendingDelete = host },
@@ -430,6 +433,7 @@ private fun HostNode(
     onOpenMonitor: () -> Unit,
     onOpenFiles: () -> Unit,
     onOpenForward: () -> Unit,
+    onOpenOps: () -> Unit,
     onEditHost: () -> Unit,
     onDuplicateHost: () -> Unit,
     onDeleteHost: () -> Unit,
@@ -462,6 +466,7 @@ private fun HostNode(
             onOpenMonitor = onOpenMonitor,
             onOpenFiles = onOpenFiles,
             onOpenForward = onOpenForward,
+            onOpenOps = onOpenOps,
             onEdit = onEditHost,
             onDuplicate = onDuplicateHost,
             onDelete = onDeleteHost,
@@ -845,6 +850,7 @@ private fun HostRow(
     onOpenMonitor: () -> Unit,
     onOpenFiles: () -> Unit,
     onOpenForward: () -> Unit,
+    onOpenOps: () -> Unit,
     onEdit: () -> Unit,
     onDuplicate: () -> Unit,
     onDelete: () -> Unit,
@@ -897,6 +903,8 @@ private fun HostRow(
                             dismiss,
                             onOpenForward,
                         )
+                        // 运维插件只放菜单，不占行尾图标：主机行的宽度账已经算满了（见上面的注释）
+                        HostMenuItem(Icons.Default.Extension, R.string.ops_menu, dismiss, onOpenOps)
                         // 改主机配置和删主机跟上面四个「去某个页面」不是一类，隔开一道，
                         // 免得手指顺着往下滑一格就把主机删了
                         HorizontalDivider()

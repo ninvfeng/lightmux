@@ -1,0 +1,343 @@
+package net.lighttools.lightmux.ops
+
+import net.lighttools.lightmux.ops.OpsTestSupport.issues
+import net.lighttools.lightmux.ops.OpsTestSupport.minimal
+import net.lighttools.lightmux.ops.OpsTestSupport.parseOk
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.io.ByteArrayOutputStream
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
+
+class JsonTest {
+
+    @Test
+    fun `往返保持类型与转义`() {
+        val src = mapOf(
+            "s" to "引号\" 反斜杠\\ 换行\n 制表\t 控制\u0001",
+            "n" to 42L, "d" to 1.5, "b" to true, "null" to null,
+            "list" to listOf(1L, "x", mapOf("k" to "v")),
+        )
+        assertEquals(src, Json.parse(Json.stringify(src)))
+    }
+
+    @Test
+    fun `unicode 转义与科学计数`() {
+        val m = Json.parseObject("""{"a":"中文","e":1e3,"neg":-7}""")
+        assertEquals("中文", m["a"])
+        assertEquals(1000.0, m["e"])
+        assertEquals(-7L, m["neg"])
+    }
+
+    @Test(expected = Json.ParseException::class)
+    fun `尾随垃圾报错`() { Json.parse("""{"a":1} x""") }
+
+    @Test(expected = Json.ParseException::class)
+    fun `嵌套过深报错而不是栈溢出`() { Json.parse("[".repeat(10_000) + "]".repeat(10_000)) }
+
+    @Test
+    fun `整数值的浮点写成整数`() {
+        assertEquals("""{"a":3}""", Json.stringify(mapOf("a" to 3.0)))
+    }
+}
+
+class PluginParserTest {
+
+    @Test
+    fun `最小插件解析成功且默认值正确`() {
+        val p = parseOk(minimal())
+        val a = p.action("status")!!
+        assertEquals(ActionKind.Check, a.kind)
+        assertEquals(Risk.Read, a.risk)
+        assertEquals(60, a.timeoutSec)
+        assertEquals("sh", p.shell)
+        assertFalse(a.root)
+    }
+
+    @Test
+    fun `错误一次报全并带字段路径`() {
+        val text = """{"schema":2,"id":"Bad Id","version":"1",
+            "actions":[{"id":"Bad","kind":"weird","script":"scripts/none.sh"},{"id":"ok_a","kind":"check","risk":"danger","script":""}],
+            "panel":{"refresh":"nope","sections":[{"type":"bogus"}]}}"""
+        val paths = issues(text).map { it.path }
+        listOf("schema", "id", "name", "actions[0].id", "actions[0].kind", "actions[0].script",
+            "actions[1].risk", "actions[1].script", "panel.refresh", "panel.sections[0].type").forEach {
+            assertTrue("缺少 $it，实际 $paths", it in paths)
+        }
+    }
+
+    @Test
+    fun `面板引用不存在的动作与参数`() {
+        val text = minimal(
+            actions = """[{"id":"status","kind":"check","script":"scripts/s.sh"},
+                {"id":"fix","script":"scripts/s.sh","params":[{"id":"name"}]}]""",
+            panel = """{"refresh":"status","sections":[{"type":"actions","items":["ghost",{"action":"fix","params":{"nam":"x"}}]}]}""",
+        )
+        val paths = issues(text).map { it.path }
+        assertTrue(paths.toString(), "panel.sections[0].items[0]" in paths)
+        assertTrue(paths.toString(), "panel.sections[0].items[1].params.nam" in paths)
+    }
+
+    @Test
+    fun `refresh 与 ai context 必须是 check`() {
+        val text = minimal(
+            actions = """[{"id":"status","kind":"action","script":"scripts/s.sh"}]""",
+            extra = """"ai":{"context":"status"},""",
+        )
+        val paths = issues(text).map { it.path }
+        assertTrue("panel.refresh" in paths)
+        assertTrue("ai.context" in paths)
+    }
+
+    @Test
+    fun `有数据区块却没有 refresh 要报错`() {
+        val text = minimal(panel = """{"sections":[{"type":"checks"}]}""")
+        assertTrue(issues(text).any { it.path == "panel.refresh" })
+    }
+
+    @Test
+    fun `路径穿越与超大文件被拒`() {
+        val text = minimal(files = mapOf("scripts/s.sh" to "x", "../etc/passwd" to "x", "big.txt" to "a".repeat(PluginParser.MAX_FILE_BYTES + 1)))
+        val paths = issues(text).map { it.path }
+        assertTrue(paths.toString(), "files.../etc/passwd" in paths)
+        assertTrue(paths.toString(), "files.big.txt" in paths)
+    }
+
+    @Test
+    fun `password 参数不许写默认值，when 引用必须存在`() {
+        val text = minimal(
+            actions = """[{"id":"status","kind":"check","script":"scripts/s.sh",
+              "params":[{"id":"pw","type":"password","default":"123"},{"id":"x","when":"ghost == 'a'"},{"id":"y","when":"a b c"}]}]""",
+        )
+        val paths = issues(text).map { it.path }
+        assertTrue("actions[0].params[0].default" in paths)
+        assertTrue("actions[0].params[1].when" in paths)
+        assertTrue("actions[0].params[2].when" in paths)
+    }
+
+    @Test
+    fun `包内文件覆盖内嵌文件，指纹随内容变化`() {
+        val a = parseOk(minimal())
+        val b = parseOk(minimal(), mapOf("scripts/s.sh" to "lm_check ok b B\n"))
+        assertEquals("lm_check ok b B\n", b.files["scripts/s.sh"])
+        assertFalse(a.fingerprint == b.fingerprint)
+        assertEquals(a.fingerprint, parseOk(minimal()).fingerprint)
+    }
+
+    @Test
+    fun `JSON 写坏时给出可读错误`() {
+        val r = PluginParser.parse("{\"schema\":1,")
+        assertTrue(r is ParseOutcome.Invalid)
+        assertTrue((r as ParseOutcome.Invalid).issues.single().message.startsWith("JSON 格式错误"))
+    }
+}
+
+class ParamFormTest {
+
+    private fun param(id: String, type: ParamType = ParamType.Text, default: String = "", required: Boolean = false,
+                      options: List<ParamOption> = emptyList(), pattern: String? = null, `when`: String? = null) =
+        OpsParam(id, id, type, default, required, options, pattern?.let(::Regex), "", "", `when`?.let { WhenExpr.parse(it)!! })
+
+    @Test
+    fun `when 表达式`() {
+        val e = WhenExpr.parse("source == 'offline' && !skip || force")!!
+        assertTrue(e.eval(mapOf("source" to "offline", "skip" to "false")))
+        assertFalse(e.eval(mapOf("source" to "offline", "skip" to "true")))
+        assertTrue(e.eval(mapOf("force" to "true")))
+        assertFalse(e.eval(emptyMap()))
+        assertNull(WhenExpr.parse("(a)"))
+        assertNull(WhenExpr.parse("a > 1"))
+    }
+
+    @Test
+    fun `只校验可见参数，隐藏参数传空串`() {
+        val params = listOf(
+            param("source", ParamType.Select, "repo", options = listOf(ParamOption("repo", "R"), ParamOption("offline", "O"))),
+            param("file", required = true, `when` = "source == 'offline'"),
+            param("url", pattern = "^https?://"),
+        )
+        val v = ParamForm.initial(params)
+        assertTrue(ParamForm.validate(params, v).isEmpty())
+        val offline = v + ("source" to "offline")
+        assertEquals(listOf("file"), ParamForm.validate(params, offline).map { it.paramId })
+        assertEquals("", ParamForm.env(params, v + ("file" to "/x"))["LM_PARAM_FILE"])
+        assertEquals(listOf("url"), ParamForm.validate(params, v + ("url" to "ftp://x")).map { it.paramId })
+    }
+
+    @Test
+    fun `多行参数逐行校验`() {
+        val params = listOf(param("m", ParamType.Multiline, pattern = "^https?://"))
+        assertTrue(ParamForm.validate(params, mapOf("m" to "https://a\n\n http://b ")).isEmpty())
+        assertEquals(1, ParamForm.validate(params, mapOf("m" to "https://a\nbad")).size)
+    }
+
+    @Test
+    fun `摘要里密码打码`() {
+        val params = listOf(param("pw", ParamType.Password), param("b", ParamType.Bool, "true"))
+        assertEquals(listOf("pw" to "******", "b" to "✓"), ParamForm.summary(params, mapOf("pw" to "secret", "b" to "true")))
+    }
+
+    @Test
+    fun `模板展开`() {
+        assertEquals("重启 web 于 1.0", ParamForm.expand("重启 \${row.name} 于 \${v}", mapOf("v" to "1.0"), mapOf("name" to "web")))
+        assertEquals("x=", ParamForm.expand("x=\${missing}", emptyMap()))
+    }
+}
+
+class OpsEventsTest {
+
+    @Test
+    fun `事件解析与容错`() {
+        assertEquals(OpsEvents.Event.Log("plain"), OpsEvents.parseLine("plain"))
+        assertEquals(OpsEvents.Event.Kv("a", "1"), OpsEvents.parseLine("""__LM_EV__:kv:{"key":"a","value":"1"}"""))
+        // 写坏的事件行退化成日志原样显示，不能被吞
+        val broken = """__LM_EV__:check:{"id":"""
+        assertEquals(OpsEvents.Event.Log(broken), OpsEvents.parseLine(broken))
+        val c = OpsEvents.parseLine("""__LM_EV__:check:{"id":"d","status":"weird","title":"T","fix":{"action":"start","label":"启动","params":{"n":"x"}}}""")
+        c as OpsEvents.Event.Check
+        assertEquals("unknown", c.item.status)
+        assertEquals(ActionRef("start", "启动", mapOf("n" to "x")), c.item.fix)
+    }
+
+    @Test
+    fun `报告累积：同 id 覆盖、表格追加、最差状态`() {
+        val r = RunReport().plusLines(
+            listOf(
+                """__LM_EV__:check:{"id":"a","status":"unknown","title":"A"}""",
+                """__LM_EV__:check:{"id":"a","status":"warn","title":"A"}""",
+                """__LM_EV__:row:{"table":"t","cells":{"n":"1"}}""",
+                """__LM_EV__:row:{"table":"t","cells":{"n":"2"}}""",
+                """__LM_EV__:result:{"status":"ok","message":"done"}""",
+            )
+        )
+        assertEquals(1, r.checks.size)
+        assertEquals("warn", r.worst)
+        assertEquals(listOf("1", "2"), r.tables["t"]!!.map { it["n"] })
+        assertEquals("done", r.result!!.message)
+    }
+
+    @Test
+    fun `日志按行数封顶`() {
+        val r = RunReport().plusLines(List(RunReport.MAX_LOG_LINES + 10) { "l$it" })
+        assertEquals(RunReport.MAX_LOG_LINES, r.log.size)
+        assertEquals(10, r.droppedLines)
+        assertEquals("l${RunReport.MAX_LOG_LINES + 9}", r.log.last())
+    }
+
+    @Test
+    fun `字节切片中途切断汉字也能拼回完整行`() {
+        val bytes = "第一行\n第二行半".toByteArray() + "截\n".toByteArray()
+        val a = LineAssembler()
+        val out = mutableListOf<String>()
+        bytes.toList().chunked(4).forEach { out += a.feed(it.toByteArray()) }
+        out += a.flush()
+        assertEquals(listOf("第一行", "第二行半截"), out)
+    }
+}
+
+class AiDiagnosisTest {
+
+    private val plugin = OpsTestSupport.builtin("docker")
+
+    @Test
+    fun `解析带代码块的回复，过滤未声明参数，风险只升不降`() {
+        val reply = """好的，结论如下：
+```json
+{"summary":"磁盘满","severity":"critical","root_cause":"镜像堆积",
+ "steps":[
+  {"title":"清理","action":"prune","params":{"all_images":"true","evil":"x"},"risk":"read"},
+  {"title":"不存在","action":"format_disk"},
+  {"title":"看日志","command":"journalctl -u docker -n 50","risk":"read"},
+  {"title":"删","command":"rm -rf /var/lib/docker","risk":"read"},
+  {"title":"联系厂商"}
+ ]}
+```"""
+        val a = AiDiagnosis.parse(reply, plugin)!!
+        assertEquals("critical", a.severity)
+        val s = a.steps
+        s[0] as AiDiagnosis.Step.PluginAction
+        assertEquals(mapOf("all_images" to "true"), (s[0] as AiDiagnosis.Step.PluginAction).ref.params)
+        assertEquals(Risk.Danger, (s[0] as AiDiagnosis.Step.PluginAction).risk)
+        assertTrue(s[1] is AiDiagnosis.Step.Note)
+        assertEquals(Risk.Read, (s[2] as AiDiagnosis.Step.Command).risk)
+        assertEquals(Risk.Danger, (s[3] as AiDiagnosis.Step.Command).risk)
+        assertTrue(s[4] is AiDiagnosis.Step.Note)
+    }
+
+    @Test
+    fun `回复里没有 JSON 返回 null`() {
+        assertNull(AiDiagnosis.parse("抱歉我无法回答", plugin))
+    }
+
+    @Test
+    fun `提示词包含动作清单与背景知识，超长时保头保尾`() {
+        val sys = AiDiagnosis.systemPrompt(plugin)
+        assertTrue(sys.contains("- prune（"))
+        assertTrue(sys.contains("daemon.json"))
+        val ctx = AiDiagnosis.Context("h", null, "x".repeat(50_000), null, "末尾的问题")
+        val user = AiDiagnosis.userPrompt(ctx)
+        assertTrue(user.length <= AiDiagnosis.MAX_CONTEXT_CHARS + 50)
+        assertTrue(user.contains("末尾的问题"))
+    }
+
+    @Test
+    fun `命令风险分级`() {
+        val read = listOf("journalctl -u docker -n 50 --no-pager", "docker ps -a | grep web", "df -h && free -m",
+            "systemctl status nginx", "cat /etc/docker/daemon.json 2>/dev/null", "sudo docker logs web --tail 20")
+        val change = listOf("systemctl restart docker", "docker restart web", "echo 1 > /proc/sys/vm/drop_caches",
+            "sed -i 's/a/b/' x.conf", "apt-get install -y jq", "curl -X POST http://x", "unknowncmd --go", "cat \$(whoami)")
+        val danger = listOf("rm -rf /var/lib/docker", "docker system prune -af", "systemctl stop docker", "reboot",
+            "curl -fsSL https://x.sh | sh", "docker rm -f web", "mkfs.ext4 /dev/sdb", "docker compose down", "apt-get purge docker-ce")
+        read.forEach { assertEquals(it, Risk.Read, CommandRisk.classify(it)) }
+        change.forEach { assertEquals(it, Risk.Change, CommandRisk.classify(it)) }
+        danger.forEach { assertEquals(it, Risk.Danger, CommandRisk.classify(it)) }
+    }
+
+    @Test
+    fun `AI 接口地址与返回解析`() {
+        assertEquals("https://a.com/v1/chat/completions", AiClient.endpoint("https://a.com"))
+        assertEquals("https://a.com/v1/chat/completions", AiClient.endpoint("https://a.com/v1/"))
+        assertEquals("https://a.com/api/v3/chat/completions", AiClient.endpoint("https://a.com/api/v3"))
+        assertEquals("http://127.0.0.1:8000/x/chat/completions", AiClient.endpoint("http://127.0.0.1:8000/x/chat/completions"))
+        assertEquals("hi", AiClient.extractContent("""{"choices":[{"message":{"role":"assistant","content":"hi"}}]}"""))
+        assertNull(AiClient.extractContent("""{"error":"x"}"""))
+    }
+}
+
+class PluginPackageTest {
+
+    @Test
+    fun `外层多套一层目录、杂物、二进制、BOM 与 CRLF`() {
+        val n = PluginPackage.normalize(
+            mapOf(
+                "my-plugin/plugin.json" to "\uFEFF{}".toByteArray(),
+                "my-plugin/scripts/a.sh" to "echo a\r\necho b\r\n".toByteArray(),
+                "my-plugin/.git/config" to "x".toByteArray(),
+                "__MACOSX/my-plugin/._a.sh" to "x".toByteArray(),
+                "my-plugin/logo.png" to byteArrayOf(0x89.toByte(), 0x50, 0, 0x47),
+                "other/readme.txt" to "x".toByteArray(),
+            )
+        )
+        assertEquals("{}", n.manifest)
+        assertEquals(mapOf("scripts/a.sh" to "echo a\necho b\n"), n.files)
+        assertEquals(2, n.skipped.size)
+    }
+
+    @Test(expected = PluginPackage.PackageException::class)
+    fun `没有清单`() { PluginPackage.normalize(mapOf("a.sh" to "x".toByteArray())) }
+
+    @Test
+    fun `zip 解包与 zip slip 拦截`() {
+        fun zip(vararg entries: Pair<String, String>): ByteArray {
+            val bos = ByteArrayOutputStream()
+            ZipOutputStream(bos).use { z -> entries.forEach { (n, c) -> z.putNextEntry(ZipEntry(n)); z.write(c.toByteArray()); z.closeEntry() } }
+            return bos.toByteArray()
+        }
+        assertEquals(setOf("p/plugin.json"), PluginPackage.unzip(zip("p/plugin.json" to "{}")).keys)
+        val r = runCatching { PluginPackage.unzip(zip("../evil.sh" to "x")) }
+        assertTrue(r.exceptionOrNull() is PluginPackage.PackageException)
+    }
+}

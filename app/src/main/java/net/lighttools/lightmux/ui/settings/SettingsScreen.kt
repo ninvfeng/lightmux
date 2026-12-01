@@ -87,6 +87,7 @@ fun SettingsScreen(
     onOpenAbout: () -> Unit,
     onOpenKeys: () -> Unit,
     onOpenTransfer: () -> Unit,
+    onOpenOps: () -> Unit,
     onOpenProject: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -130,6 +131,11 @@ fun SettingsScreen(
                 title = stringResource(R.string.transfer_title),
                 value = stringResource(R.string.settings_transfer_value),
                 onClick = onOpenTransfer,
+            )
+            SettingRow(
+                title = stringResource(R.string.ops_title),
+                value = stringResource(R.string.ops_settings_value),
+                onClick = onOpenOps,
             )
 
             HorizontalDivider()

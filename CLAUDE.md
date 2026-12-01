@@ -50,6 +50,11 @@ tmux 列表、监控采集、SFTP 都复用同一条 SSH 连接开新 channel，
 **⑤ 纯逻辑与 UI 分离**：可测逻辑抽成无 Android 依赖的 object（`Tmux`、`HostFacts`、`SftpPath`、
 `ReconnectPolicy`…），单测放 `app/src/test/`。理由很实在：本机跑不了真机，**纯 Kotlin 逻辑是唯一能自测的部分**。
 
+**⑥ 运维插件**（`ops/` 纯逻辑 + `ui/ops/`）：远端协议全在 `OpsShell`（纯字符串，`OpsShellTest` 用真 `/bin/sh` 跑），
+执行在 `OpsRunner`（长命令用 `ExecPool.lease` 拿连接后**锁外**开 channel，不堵 tmux 探测）。
+**插件规范的唯一事实来源是 `assets/ops/dev-prompt.md`（一键开发提示词）**，改字段必须同步改它，测试会校验。
+内置插件放 `assets/ops/plugins/<id>/` 并在 `PluginRepository.BUILTIN_IDS` 登记。
+
 ## tmux 侧通道纪律
 
 1. **一次 exec 完成探测 + 列会话 + 列窗口**，别发三次命令。

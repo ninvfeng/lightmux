@@ -49,6 +49,9 @@ data class ExecResult(val exitCode: Int, val stdout: String, val stderr: String)
     val errorText: String get() = stderr.trim().ifBlank { stdout.trim() }
 }
 
+/** [SshConnection.execRaw] 的结果，输出是原始字节。 */
+class RawExecResult(val exitCode: Int, val stdout: ByteArray, val stderr: ByteArray)
+
 /** [SshConnection.exec] 超时。命令没在期限内结束，channel 已被强制关掉。 */
 class ExecTimeoutException(val command: String, val timeoutMs: Long) :
     IOException("Command timed out after ${timeoutMs}ms: $command")
@@ -392,6 +395,18 @@ class SshConnection(
      */
     @Throws(IOException::class)
     fun exec(command: String, timeoutMs: Long = DEFAULT_EXEC_TIMEOUT_MS): ExecResult {
+        val raw = execRaw(command, timeoutMs, input = null)
+        return ExecResult(raw.exitCode, raw.stdout.toString(Charsets.UTF_8), raw.stderr.toString(Charsets.UTF_8))
+    }
+
+    /**
+     * [exec] 的底层版本：可以往 stdin 喂一段数据（喂完即发 EOF），输出保留原始字节。
+     *
+     * 运维插件要这两样：sudo 密码与插件脚本都走 stdin（不进命令行，`ps` 看不见，也不受 SSH 包大小限制）；
+     * 日志轮询按字节偏移续读，先解码成字符串再数长度，一个被切开的汉字就会让偏移永远对不上。
+     */
+    @Throws(IOException::class)
+    fun execRaw(command: String, timeoutMs: Long, input: ByteArray?): RawExecResult {
         val ssh = requireClient()
         val session: Session = channelLock.withLock { ssh.startSession() }
         // 输出超过默认窗口（2MB）时，不自动扩窗会让远端写阻塞，而我们正阻塞在读上——死锁。
@@ -411,11 +426,19 @@ class SshConnection(
 
         try {
             val cmd = session.exec(command)
-            val stdout = IOUtils.readFully(cmd.inputStream).toString("UTF-8")
-            val stderr = IOUtils.readFully(cmd.errorStream).toString("UTF-8")
+            // 先喂完 stdin 再读输出：喂的量很小（密码一行、脚本几十 KB），远在 channel 窗口之内，
+            // 不会出现「远端等我们读、我们等远端收」的互等。close 即向远端发 EOF。
+            // 不喂 stdin 时保持原样不发 EOF：老的 tmux / 监控命令从没收到过 EOF，不为新功能改它们的行为。
+            if (input != null) {
+                cmd.outputStream.write(input)
+                cmd.outputStream.flush()
+                cmd.outputStream.close()
+            }
+            val stdout = IOUtils.readFully(cmd.inputStream).toByteArray()
+            val stderr = IOUtils.readFully(cmd.errorStream).toByteArray()
             cmd.join(timeoutMs, TimeUnit.MILLISECONDS)
             if (timedOut.get()) throw ExecTimeoutException(command, timeoutMs)
-            return ExecResult(cmd.exitStatus ?: -1, stdout, stderr)
+            return RawExecResult(cmd.exitStatus ?: -1, stdout, stderr)
         } catch (e: Exception) {
             if (timedOut.get()) throw ExecTimeoutException(command, timeoutMs)
             throw e

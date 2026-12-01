@@ -1,0 +1,150 @@
+{
+  "schema": 1,
+  "id": "docker",
+  "name": "Docker",
+  "version": "1.0.0",
+  "icon": "🐳",
+  "author": "lightmux 官方示例",
+  "description": "安装 Docker、查看服务与容器状态、设置镜像加速、一键修复常见异常",
+  "shell": "sh",
+  "panel": {
+    "refresh": "status",
+    "sections": [
+      {
+        "type": "stats",
+        "title": "概况",
+        "items": [
+          { "label": "版本", "value": "${version}", "status": "${installed_status}" },
+          { "label": "守护进程", "value": "${daemon}", "status": "${daemon_status}" },
+          { "label": "容器", "value": "${containers_running} 运行 / ${containers_total} 总计", "status": "${containers_status}" },
+          { "label": "镜像", "value": "${images}" },
+          { "label": "数据盘", "value": "${disk_used}", "status": "${disk_status}" },
+          { "label": "镜像加速", "value": "${mirrors}" }
+        ]
+      },
+      { "type": "checks", "title": "健康检查" },
+      {
+        "type": "table",
+        "title": "容器",
+        "source": "containers",
+        "columns": [
+          { "key": "name", "label": "名称" },
+          { "key": "image", "label": "镜像" },
+          { "key": "status", "label": "状态" }
+        ],
+        "status": "state",
+        "actions": [
+          { "action": "container_restart", "label": "重启", "params": { "name": "${row.name}" } },
+          { "action": "container_logs", "label": "日志", "params": { "name": "${row.name}" } }
+        ],
+        "empty": "没有容器"
+      },
+      {
+        "type": "actions",
+        "title": "运维操作",
+        "items": ["install", "mirror", "mirror_test", "restart", "prune", "uninstall"]
+      },
+      { "type": "text", "title": "环境", "text": "${os} · 存储驱动 ${driver} · Compose ${compose} · 数据目录 ${data_root}" }
+    ]
+  },
+  "ai": {
+    "context": "collect",
+    "hint": "常见故障与优先处理方式：1) dockerd 起不来，最常见是 /etc/docker/daemon.json 写坏（JSON 语法、未知字段、data-root 目录不存在），journalctl 里会有 unable to configure the Docker daemon，应先人工修正配置再 start；2) 数据盘满导致容器异常或 dockerd 起不来，用 prune 清理（不删数据卷）；3) 拉镜像超时/ i/o timeout 是网络或镜像加速问题，用 mirror_test 测速后 mirror 设置可用地址；4) 容器反复 Restarting 或 Exited 非 0，先 container_logs 看日志再判断是否 container_restart；5) 退出码 137 多为 OOM 或被 kill。iptables/nftables 冲突、cgroup v1/v2 问题需人工处理。"
+  },
+  "actions": [
+    {
+      "id": "status", "label": "刷新状态", "kind": "check", "privilege": "root",
+      "script": "scripts/status.sh", "timeout": 60, "hidden": true,
+      "description": "版本、守护进程、磁盘、镜像加速、容器列表与健康检查"
+    },
+    {
+      "id": "collect", "label": "采集诊断信息", "kind": "check", "privilege": "root",
+      "script": "scripts/collect.sh", "timeout": 60, "hidden": true,
+      "description": "系统、docker 服务状态、journalctl、daemon.json、异常容器日志"
+    },
+    {
+      "id": "install", "label": "安装 Docker", "kind": "action", "risk": "change", "privilege": "root",
+      "script": "scripts/install.sh", "timeout": 1800, "dryRun": true,
+      "description": "从软件源 / 发行版自带包 / 离线静态包安装 Docker Engine 并设为开机自启",
+      "params": [
+        { "id": "source", "label": "安装来源", "type": "select", "default": "repo", "options": [
+          { "value": "repo", "label": "Docker 官方软件源（可选国内镜像站）" },
+          { "value": "distro", "label": "发行版自带包（docker.io / docker-engine）" },
+          { "value": "offline", "label": "离线静态包（服务器上已有 .tgz）" }
+        ] },
+        { "id": "repo_mirror", "label": "软件源镜像站", "type": "select", "default": "aliyun", "when": "source == 'repo'", "options": [
+          { "value": "aliyun", "label": "阿里云" },
+          { "value": "tuna", "label": "清华 TUNA" },
+          { "value": "ustc", "label": "中科大 USTC" },
+          { "value": "official", "label": "官方 download.docker.com" },
+          { "value": "custom", "label": "自定义（企业内网源）" }
+        ] },
+        { "id": "repo_url", "label": "软件源地址", "type": "string", "required": true, "when": "source == 'repo' && repo_mirror == 'custom'",
+          "pattern": "^https?://", "placeholder": "http://10.0.0.5/docker-ce", "help": "目录结构需与 download.docker.com 一致（含 linux/ubuntu、linux/centos 等）" },
+        { "id": "offline_file", "label": "离线包路径", "type": "string", "required": true, "when": "source == 'offline'",
+          "pattern": "^/", "placeholder": "/root/docker-27.3.1.tgz", "help": "先用「文件」把 download.docker.com/linux/static/stable/<架构>/ 下的 tgz 传到服务器" },
+        { "id": "data_root", "label": "数据目录", "type": "string", "default": "/var/lib/docker", "pattern": "^/", "help": "镜像与容器数据存放位置，建议放在数据盘" },
+        { "id": "add_user", "label": "把当前登录用户加入 docker 组", "type": "bool", "default": true }
+      ]
+    },
+    {
+      "id": "mirror", "label": "镜像加速", "kind": "action", "risk": "change", "privilege": "root",
+      "script": "scripts/mirror.sh", "timeout": 120, "dryRun": true,
+      "description": "写入 registry-mirrors / insecure-registries，热加载生效，失败自动回滚",
+      "confirm": "通过热加载生效，不重启运行中的容器；Docker 异常时自动恢复原配置。",
+      "params": [
+        { "id": "registry_mirrors", "label": "镜像加速地址（每行一个，留空表示清除）", "type": "text", "pattern": "^https?://",
+          "placeholder": "https://harbor.example.com", "help": "2024 年后多数公共 Docker Hub 加速已停服，建议填企业 Harbor / 云厂商专属地址，可先用「测速」筛选" },
+        { "id": "insecure_registries", "label": "非 HTTPS 私有仓库（host:port，每行一个）", "type": "text", "placeholder": "10.0.0.5:5000" },
+        { "id": "test_first", "label": "写入前先测速，跳过不可用的地址", "type": "bool", "default": true }
+      ]
+    },
+    {
+      "id": "mirror_test", "label": "镜像测速", "kind": "check", "privilege": "user",
+      "script": "scripts/mirror_test.sh", "timeout": 120,
+      "description": "测试镜像地址的可用性与延迟",
+      "params": [
+        { "id": "urls", "label": "要测试的地址（每行一个，留空测当前配置与常见公共地址）", "type": "text", "pattern": "^https?://" }
+      ]
+    },
+    {
+      "id": "start", "label": "启动 Docker", "kind": "action", "risk": "change", "privilege": "root",
+      "script": "scripts/start.sh", "timeout": 120, "hidden": true
+    },
+    {
+      "id": "enable", "label": "设为开机自启", "kind": "action", "risk": "change", "privilege": "root",
+      "script": "scripts/enable.sh", "timeout": 60, "hidden": true
+    },
+    {
+      "id": "restart", "label": "重启 Docker", "kind": "action", "risk": "change", "privilege": "root",
+      "script": "scripts/restart.sh", "timeout": 180,
+      "confirm": "运行中的容器会随 dockerd 一起重启（配置了 live-restore 的除外），业务会短暂中断。"
+    },
+    {
+      "id": "container_restart", "label": "重启容器", "kind": "action", "risk": "change", "privilege": "root",
+      "script": "scripts/container_restart.sh", "timeout": 120, "hidden": true,
+      "params": [ { "id": "name", "label": "容器名", "type": "string", "required": true } ]
+    },
+    {
+      "id": "container_logs", "label": "容器日志", "kind": "check", "privilege": "root",
+      "script": "scripts/container_logs.sh", "timeout": 60, "hidden": true,
+      "params": [
+        { "id": "name", "label": "容器名", "type": "string", "required": true },
+        { "id": "lines", "label": "行数", "type": "number", "default": 200 }
+      ]
+    },
+    {
+      "id": "prune", "label": "清理无用数据", "kind": "action", "risk": "danger", "privilege": "root",
+      "script": "scripts/prune.sh", "timeout": 1800, "dryRun": true,
+      "description": "删除已停止的容器、悬空镜像、未使用的网络与构建缓存，不删数据卷",
+      "confirm": "已停止的容器会被删除且无法恢复。数据卷不受影响。",
+      "params": [ { "id": "all_images", "label": "同时删除所有未被容器使用的镜像（-a）", "type": "bool", "default": false } ]
+    },
+    {
+      "id": "uninstall", "label": "卸载 Docker", "kind": "action", "risk": "danger", "privilege": "root",
+      "script": "scripts/uninstall.sh", "timeout": 1800, "dryRun": true,
+      "confirm": "所有容器都会停止。默认保留数据目录。",
+      "params": [ { "id": "purge", "label": "同时删除镜像、容器与数据卷（不可恢复）", "type": "bool", "default": false } ]
+    }
+  ]
+}
