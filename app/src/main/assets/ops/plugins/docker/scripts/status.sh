@@ -62,7 +62,11 @@ mirrors=$(printf '%s' "$info" | cut -d'|' -f4- | tr -d '[]"' | sed 's/,/, /g; s/
 lm_kv data_root "${root_dir:-/var/lib/docker}"
 
 if [ -n "$mirrors" ]; then
-  lm_kv mirrors "$mirrors"
+  # 指标卡只有两列宽，十几个地址全列出来会把卡片撑爆：显示「数量 · 第一个」，完整列表给 AI 和 text 区块用
+  n=$(printf '%s\n' "$mirrors" | tr ',' '\n' | awk 'NF' | wc -l | tr -d ' ')
+  first=$(printf '%s' "$mirrors" | cut -d',' -f1 | sed 's#^ *https\{0,1\}://##; s#/*$##')
+  if [ "$n" -gt 1 ]; then lm_kv mirrors "$n 个 · $first 等"; else lm_kv mirrors "$first"; fi
+  lm_kv mirrors_all "$mirrors"
 else
   lm_kv mirrors "未配置"
   lm_check info mirror "未配置镜像加速" "在国内拉取 Docker Hub 镜像可能很慢或失败" mirror "配置镜像加速"

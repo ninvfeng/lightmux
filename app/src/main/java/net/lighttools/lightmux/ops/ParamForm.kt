@@ -113,5 +113,6 @@ object ParamForm {
             if (key.startsWith("row.")) row[key.removePrefix("row.")].orEmpty() else data[key].orEmpty()
         }
 
-    private val TEMPLATE = Regex("""\$\{([A-Za-z0-9_.]+)}""")
+    // 右花括号必须转义：桌面 JVM 认裸 `}`，Android 的 ICU 正则不认，类初始化直接抛错（真机上踩过，单测抓不到，见 RegexPortabilityTest）
+    private val TEMPLATE = Regex("""\$\{([A-Za-z0-9_.]+)\}""")
 }
