@@ -210,39 +210,92 @@ class OpsShellTest {
 class BuiltinAndPromptTest {
 
     @Test
-    fun `内置插件全部通过校验`() {
-        PluginRepository.BUILTIN_IDS.forEach { OpsTestSupport.builtin(it) }
+    fun `内置插件全部通过校验且支持单文件导出往返`() {
+        assertTrue(PluginRepository.BUILTIN_IDS.containsAll(listOf("docker", "nginx", "syshealth")))
+        PluginRepository.BUILTIN_IDS.forEach { id ->
+            val p = OpsTestSupport.builtin(id)
+            val raw = OpsTestSupport.readDir(File(OpsTestSupport.assets, "ops/plugins/$id")).toMutableMap()
+            val manifest = raw.remove(PluginParser.MANIFEST)!!
+            val single = PluginPackage.toSingleFileJson(manifest, raw)
+            val roundTrip = OpsTestSupport.parseOk(single)
+            assertEquals(p.id, roundTrip.id)
+            assertEquals(p.actions.size, roundTrip.actions.size)
+            assertEquals(p.files.keys, roundTrip.files.keys)
+        }
     }
 
     @Test
-    fun `docker 插件：脚本里引用的修复动作都存在，参数都声明过`() {
-        val p = OpsTestSupport.builtin("docker")
+    fun `全部内置插件：脚本里引用的修复动作都存在，参数都声明过`() {
         // lm_check <status> <id> "<title>" "<detail>" <fix> "<label>" [k=v...]
         val fix = Regex("""lm_check\s+\S+\s+\S+\s+"[^"]*"\s+"[^"]*"\s+([a-z_]+)\s+"[^"]*"((?:\s+[a-z_]+=\S+)*)""")
-        var found = 0
-        p.files.filterKeys { it.endsWith(".sh") }.forEach { (path, text) ->
-            fix.findAll(text).forEach { m ->
-                found++
-                val action = p.action(m.groupValues[1])
-                assertNotNull("$path 引用了不存在的动作 ${m.groupValues[1]}", action)
-                m.groupValues[2].trim().split(Regex("\\s+")).filter { it.isNotBlank() }.map { it.substringBefore('=') }.forEach { k ->
-                    assertTrue("$path：动作 ${action!!.id} 没有参数 $k", action.params.any { it.id == k })
+        PluginRepository.BUILTIN_IDS.forEach { id ->
+            val p = OpsTestSupport.builtin(id)
+            var found = 0
+            p.files.filterKeys { it.endsWith(".sh") }.forEach { (path, text) ->
+                fix.findAll(text).forEach { m ->
+                    found++
+                    val action = p.action(m.groupValues[1])
+                    assertNotNull("$id/$path 引用了不存在的动作 ${m.groupValues[1]}", action)
+                    m.groupValues[2].trim().split(Regex("\\s+")).filter { it.isNotBlank() }.map { it.substringBefore('=') }.forEach { k ->
+                        assertTrue("$id/$path：动作 ${action!!.id} 没有参数 $k", action.params.any { it.id == k })
+                    }
                 }
             }
+            assertTrue("$id 应至少声明几处一键修复动作", found >= 3)
         }
-        assertTrue("应至少找到几处修复动作", found >= 5)
     }
 
     @Test
-    fun `docker 插件脚本语法检查`() {
+    fun `全部内置插件脚本语法检查`() {
         assumeTrue(File("/bin/sh").canExecute())
-        val p = OpsTestSupport.builtin("docker")
-        p.files.filterKeys { it.endsWith(".sh") }.forEach { (path, text) ->
-            val proc = ProcessBuilder("/bin/sh", "-n").redirectErrorStream(true).start()
-            proc.outputStream.use { it.write(text.toByteArray()) }
-            val out = String(proc.inputStream.readBytes())
-            assertEquals("$path: $out", 0, proc.waitFor())
+        PluginRepository.BUILTIN_IDS.forEach { id ->
+            val p = OpsTestSupport.builtin(id)
+            p.files.filterKeys { it.endsWith(".sh") }.forEach { (path, text) ->
+                val proc = ProcessBuilder("/bin/sh", "-n").redirectErrorStream(true).start()
+                proc.outputStream.use { it.write(text.toByteArray()) }
+                val out = String(proc.inputStream.readBytes())
+                assertEquals("$id/$path: $out", 0, proc.waitFor())
+            }
         }
+    }
+
+    @Test
+    fun `syshealth 与 nginx 状态脚本在真实 sh 下可执行并输出结构化事件`() {
+        assumeTrue(File("/bin/sh").canExecute())
+        val home = Files.createTempDirectory("lmops-builtin").toFile()
+        fun runStatus(id: String): RunReport {
+            val p = OpsTestSupport.builtin(id)
+            fun exec(cmd: String, stdin: String? = null): Pair<Int, String> {
+                val pb = ProcessBuilder("/bin/sh", "-c", cmd).redirectErrorStream(true)
+                pb.environment()["HOME"] = home.absolutePath
+                val proc = pb.start()
+                proc.outputStream.use { if (stdin != null) it.write(stdin.toByteArray()) }
+                val txt = String(proc.inputStream.readBytes(), Charsets.UTF_8)
+                assertTrue(proc.waitFor(30, TimeUnit.SECONDS))
+                return proc.exitValue() to txt
+            }
+            val (_, staged) = exec("sh -s", OpsShell.stageScript(p, OpsTestSupport.lmLib))
+            assertTrue(staged, staged.contains("__LM_STAGED__"))
+            val jobId = "chk-$id"
+            val (_, written) = exec(OpsShell.writeRunScript(jobId), OpsShell.runScript(p, p.action("status")!!, emptyMap(), false))
+            assertTrue(written, written.contains("__LM_WRITTEN__"))
+            val (code, out) = exec(OpsShell.runSync(jobId, OpsShell.Sudo.None))
+            assertEquals("$id status 退出码非 0：$out", 0, code)
+            // 不应出现解析失败的 __LM_EV__ 原始行
+            val report = RunReport().plusLines(out.lines())
+            assertTrue("$id 出现无法解析的事件行：${report.log.filter { it.startsWith("__LM_EV__:") }}", report.log.none { it.startsWith("__LM_EV__:") })
+            return report
+        }
+
+        val sysReport = runStatus("syshealth")
+        assertTrue(sysReport.kv.containsKey("load"))
+        assertTrue(sysReport.kv.containsKey("mem_used"))
+        assertTrue(sysReport.kv.containsKey("disk_used"))
+        assertTrue(sysReport.checks.isNotEmpty())
+
+        val ngReport = runStatus("nginx")
+        assertTrue(ngReport.kv.containsKey("version"))
+        assertTrue(ngReport.checks.isNotEmpty())
     }
 
     @Test

@@ -1,0 +1,144 @@
+{
+  "schema": 1,
+  "id": "syshealth",
+  "name": "系统巡检",
+  "version": "1.0.0",
+  "icon": "🩺",
+  "author": "lightmux 官方示例",
+  "description": "Linux 服务器健康巡检：CPU 负载、内存、磁盘/Inode、异常 systemd 服务、监听端口、高占用进程与日志清理",
+  "shell": "sh",
+  "panel": {
+    "refresh": "status",
+    "sections": [
+      {
+        "type": "stats",
+        "title": "资源概况",
+        "items": [
+          { "label": "CPU 负载", "value": "${load}", "status": "${load_status}" },
+          { "label": "内存", "value": "${mem_used}", "status": "${mem_status}" },
+          { "label": "根分区", "value": "${disk_used}", "status": "${disk_status}" },
+          { "label": "运行时间", "value": "${uptime}" },
+          { "label": "异常服务", "value": "${failed_units}", "status": "${units_status}" },
+          { "label": "时间同步", "value": "${ntp_state}", "status": "${ntp_status}" }
+        ]
+      },
+      { "type": "checks", "title": "健康检查" },
+      {
+        "type": "table",
+        "title": "监听端口",
+        "source": "ports",
+        "columns": [
+          { "key": "listen", "label": "监听地址" },
+          { "key": "process", "label": "进程" }
+        ],
+        "status": "state",
+        "empty": "未检测到监听端口"
+      },
+      {
+        "type": "table",
+        "title": "高占用进程",
+        "source": "procs",
+        "columns": [
+          { "key": "name", "label": "进程" },
+          { "key": "pid", "label": "PID" },
+          { "key": "cpu", "label": "CPU" },
+          { "key": "mem", "label": "内存" }
+        ],
+        "status": "state",
+        "actions": [
+          { "action": "proc_detail", "label": "详情", "params": { "pid": "${row.pid}" } }
+        ],
+        "empty": "无进程数据"
+      },
+      {
+        "type": "actions",
+        "title": "诊断与修复",
+        "items": [
+          "disk_top",
+          "ports_check",
+          "journal_errors",
+          "clean_logs"
+        ]
+      },
+      { "type": "text", "title": "主机信息", "text": "${os} · 内核 ${kernel} · 主机名 ${hostname} · Swap ${swap_used}" }
+    ]
+  },
+  "ai": {
+    "context": "collect",
+    "hint": "常见系统故障与优先处理方式：1) 磁盘或 Inode 使用率 >= 90% 时，先用 disk_top 定位大目录（常见是 /var/log、/var/lib/docker、/tmp），日志过大可用 clean_logs 收缩 journald 日志；2) 存在 failed systemd 服务时，先用 unit_logs 查看该服务最近日志定位根因，再决定是否 restart_unit；3) 内存接近耗尽或 dmesg 出现 Out of memory / Killed process 时，查看高占用进程的 proc_detail 确认是内存泄漏还是配置过大；4) 负载显著高于 CPU 核数时，结合 ps / vmstat 区分 CPU 密集还是 I/O 等待（wa）；5) 端口冲突或连接数暴涨时用 ports_check 排查监听进程与连接状态（TIME_WAIT / CLOSE_WAIT）。"
+  },
+  "actions": [
+    {
+      "id": "status", "label": "刷新巡检", "kind": "check", "privilege": "root",
+      "script": "scripts/status.sh", "timeout": 45, "hidden": true,
+      "description": "采集 CPU 负载、内存、磁盘/Inode、异常 systemd 服务、时间同步、OOM、监听端口与高占用进程"
+    },
+    {
+      "id": "collect", "label": "采集诊断信息", "kind": "check", "privilege": "root",
+      "script": "scripts/collect.sh", "timeout": 45, "hidden": true,
+      "description": "采集系统资源、df -h/-i、失败服务、dmesg 错误、网络连接统计与系统日志尾部"
+    },
+    {
+      "id": "disk_top", "label": "排查大目录", "kind": "check", "privilege": "root",
+      "script": "scripts/disk_top.sh", "timeout": 60,
+      "description": "按体积排序列出指定目录下占用最大的子目录，快速定位撑爆磁盘的元凶",
+      "params": [
+        { "id": "path", "label": "扫描目录", "type": "string", "default": "/var", "required": true, "pattern": "^/", "help": "常用：/var、/var/log、/opt、/home、/" }
+      ]
+    },
+    {
+      "id": "ports_check", "label": "端口与连接统计", "kind": "check", "privilege": "root",
+      "script": "scripts/ports_check.sh", "timeout": 30,
+      "description": "查看监听端口与 TCP 连接状态分布（ESTABLISHED / TIME_WAIT / CLOSE_WAIT）",
+      "params": [
+        { "id": "port", "label": "按端口过滤（可选）", "type": "string", "pattern": "^[0-9]{1,5}$", "placeholder": "如 80 / 443 / 3306" }
+      ]
+    },
+    {
+      "id": "journal_errors", "label": "系统错误日志", "kind": "check", "privilege": "root",
+      "script": "scripts/journal_errors.sh", "timeout": 30,
+      "description": "查看最近的系统错误级别（err 及以上）日志",
+      "params": [
+        { "id": "lines", "label": "行数", "type": "number", "default": 100, "pattern": "^[0-9]+$" }
+      ]
+    },
+    {
+      "id": "clean_logs", "label": "清理系统日志", "kind": "action", "risk": "change", "privilege": "root",
+      "script": "scripts/clean_logs.sh", "timeout": 120, "dryRun": true,
+      "description": "收缩 systemd journald 历史日志到指定上限，释放 /var/log/journal 空间",
+      "confirm": "会清理旧的 systemd journald 历史日志，保留最近指定大小；不影响正在运行的服务。",
+      "params": [
+        { "id": "keep_size", "label": "保留日志上限", "type": "select", "default": "200M", "options": [
+          { "value": "100M", "label": "保留最近 100M" },
+          { "value": "200M", "label": "保留最近 200M（推荐）" },
+          { "value": "500M", "label": "保留最近 500M" }
+        ] }
+      ]
+    },
+    {
+      "id": "restart_unit", "label": "重启服务", "kind": "action", "risk": "change", "privilege": "root",
+      "script": "scripts/restart_unit.sh", "timeout": 90, "hidden": true,
+      "description": "重启指定的 systemd 服务",
+      "params": [
+        { "id": "unit", "label": "服务名", "type": "string", "required": true }
+      ]
+    },
+    {
+      "id": "unit_logs", "label": "服务日志", "kind": "check", "privilege": "root",
+      "script": "scripts/unit_logs.sh", "timeout": 30, "hidden": true,
+      "description": "查看指定 systemd 服务的最近日志",
+      "params": [
+        { "id": "unit", "label": "服务名", "type": "string", "required": true },
+        { "id": "lines", "label": "行数", "type": "number", "default": 100, "pattern": "^[0-9]+$" }
+      ]
+    },
+    {
+      "id": "proc_detail", "label": "进程详情", "kind": "check", "privilege": "root",
+      "script": "scripts/proc_detail.sh", "timeout": 20, "hidden": true,
+      "description": "查看进程的完整命令行、打开文件数、内存占用与监听端口",
+      "params": [
+        { "id": "pid", "label": "PID", "type": "number", "required": true, "pattern": "^[0-9]+$" }
+      ]
+    }
+  ]
+}

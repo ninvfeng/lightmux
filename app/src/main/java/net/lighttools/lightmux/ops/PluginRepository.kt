@@ -12,8 +12,11 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import net.lighttools.lightmux.sftp.SafTree
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
+import java.net.HttpURLConnection
+import java.net.URL
 
 /** 插件从哪来。目录导入记住 tree URI，「重新加载」靠它实现开发时的热更新。 */
 sealed interface PluginSource {
@@ -24,6 +27,7 @@ sealed interface PluginSource {
         const val ZIP = "zip"
         const val FOLDER = "folder"
         const val TEXT = "text"
+        const val URL = "url"
     }
 }
 
@@ -154,9 +158,13 @@ class PluginRepository(private val context: Context) {
             if (buf.size > PluginPackage.MAX_RAW_BYTES) throw PluginPackage.PackageException("压缩包超过 ${PluginPackage.MAX_RAW_BYTES / 1024 / 1024}MB")
             buf
         } ?: throw IOException("无法读取所选文件")
-        // 允许直接选一个 plugin.json（单文件插件存成了文件）
-        if (bytes.isNotEmpty() && bytes[0] != 'P'.code.toByte()) mapOf(PluginParser.MANIFEST to bytes)
-        else PluginPackage.unzip(bytes)
+        // 允许直接选一个 plugin.json（或保存下来的单文件插件文本）
+        if (isZipBytes(bytes)) PluginPackage.unzip(bytes)
+        else {
+            val text = PluginPackage.decodeText(bytes)
+                ?: throw PluginPackage.PackageException("文件既不是 zip 压缩包，也不是 UTF-8 文本")
+            mapOf(PluginParser.MANIFEST to PluginPackage.extractManifestJson(text).toByteArray())
+        }
     }
 
     /**
@@ -173,16 +181,110 @@ class PluginRepository(private val context: Context) {
         }
     }
 
-    /** 从剪贴板导入单文件插件（AI 生成后直接复制过来）。 */
+    /** 从剪贴板导入单文件插件（AI 生成后直接复制过来，自动剥离代码块与前后说明）。 */
     suspend fun importText(text: String): ImportResult = importRaw(PluginSource.TEXT, null) {
-        mapOf(PluginParser.MANIFEST to text.trim().removeSurrounding("```json", "```").removeSurrounding("```").trim().toByteArray())
+        mapOf(PluginParser.MANIFEST to PluginPackage.extractManifestJson(text).toByteArray())
     }
 
-    /** 目录插件的热更新：从记住的目录再导一次。 */
+    /**
+     * 从 HTTP/HTTPS URL 导入插件（支持 .zip 压缩包或单文件 plugin.json）。
+     * 记住 URL 以便后续一键重新拉取更新。
+     */
+    suspend fun importUrl(rawUrl: String): ImportResult {
+        val url = PluginPackage.normalizeUrl(rawUrl)
+            ?: return ImportResult.Failed("请输入合法的 http:// 或 https:// 地址")
+        return importRaw(PluginSource.URL, url) {
+            val bytes = downloadBytes(url)
+            if (isZipBytes(bytes)) PluginPackage.unzip(bytes)
+            else {
+                val text = PluginPackage.decodeText(bytes)
+                    ?: throw PluginPackage.PackageException("下载的内容既不是 zip 压缩包，也不是 UTF-8 文本")
+                mapOf(PluginParser.MANIFEST to PluginPackage.extractManifestJson(text).toByteArray())
+            }
+        }
+    }
+
+    /** 目录或 URL 插件的热更新：从记住的来源再导一次。 */
     suspend fun reimport(id: String): ImportResult {
         val src = _installed.value.firstOrNull { it.plugin.id == id }?.source as? PluginSource.Imported
-        val uri = src?.uri ?: return ImportResult.Failed("这个插件不是从目录导入的，无法重新加载")
-        return importFolder(Uri.parse(uri))
+        val uri = src?.uri ?: return ImportResult.Failed("这个插件没有记录来源地址，无法重新加载")
+        return when (src.kind) {
+            PluginSource.FOLDER -> importFolder(Uri.parse(uri))
+            PluginSource.URL -> importUrl(uri)
+            else -> ImportResult.Failed("该来源不支持重新加载")
+        }
+    }
+
+    /** 把已安装的插件（内置或自建）导出为单文件 JSON，便于分享或贴给 AI 改写。 */
+    suspend fun exportSingleFileJson(id: String): String? = withContext(Dispatchers.IO) {
+        val entry = _installed.value.firstOrNull { it.plugin.id == id } ?: return@withContext null
+        when (entry.source) {
+            is PluginSource.Builtin -> {
+                val (manifest, files) = readBuiltinRaw(id) ?: return@withContext null
+                PluginPackage.toSingleFileJson(manifest, files)
+            }
+            is PluginSource.Imported -> {
+                val dir = File(root, id)
+                if (!dir.isDirectory) return@withContext null
+                val raw = LinkedHashMap<String, ByteArray>()
+                dir.walkTopDown().filter { it.isFile && it.name != SOURCE_FILE }.forEach { f ->
+                    raw[f.relativeTo(dir).invariantSeparatorsPath] = f.readBytes()
+                }
+                val pkg = runCatching { PluginPackage.normalize(raw) }.getOrNull() ?: return@withContext null
+                PluginPackage.toSingleFileJson(pkg.manifest, pkg.files)
+            }
+        }
+    }
+
+    private fun readBuiltinRaw(id: String): Pair<String, Map<String, String>>? {
+        val base = "ops/plugins/$id"
+        val files = LinkedHashMap<String, String>()
+        fun walk(dir: String, rel: String) {
+            context.assets.list(dir).orEmpty().forEach { name ->
+                val path = "$dir/$name"
+                val childRel = if (rel.isEmpty()) name else "$rel/$name"
+                if (context.assets.list(path).orEmpty().isNotEmpty()) walk(path, childRel)
+                else files[childRel] = asset(path)
+            }
+        }
+        walk(base, "")
+        val manifest = files.remove(PluginParser.MANIFEST) ?: return null
+        return manifest to files
+    }
+
+    private fun isZipBytes(bytes: ByteArray): Boolean =
+        bytes.size >= 4 && bytes[0] == 'P'.code.toByte() && bytes[1] == 'K'.code.toByte()
+
+    private fun downloadBytes(urlStr: String): ByteArray {
+        val conn = URL(urlStr).openConnection() as HttpURLConnection
+        try {
+            conn.requestMethod = "GET"
+            conn.instanceFollowRedirects = true
+            conn.connectTimeout = 15_000
+            conn.readTimeout = 30_000
+            conn.setRequestProperty("Accept", "application/json, application/zip, text/plain, */*")
+            val code = conn.responseCode
+            if (code !in 200..299) {
+                val err = conn.errorStream?.use { String(it.readBytes(), Charsets.UTF_8) }.orEmpty().take(200)
+                throw IOException("HTTP $code${if (err.isNotBlank()) "：$err" else ""}")
+            }
+            val limit = PluginPackage.MAX_RAW_BYTES
+            val out = ByteArrayOutputStream()
+            val buf = ByteArray(8192)
+            conn.inputStream.use { input ->
+                var total = 0
+                while (true) {
+                    val n = input.read(buf)
+                    if (n < 0) break
+                    total += n
+                    if (total > limit) throw PluginPackage.PackageException("下载内容超过 ${limit / 1024 / 1024}MB 上限")
+                    out.write(buf, 0, n)
+                }
+            }
+            return out.toByteArray()
+        } finally {
+            conn.disconnect()
+        }
     }
 
     private suspend fun importRaw(kind: String, uri: String?, read: suspend () -> Map<String, ByteArray>): ImportResult =
@@ -239,6 +341,6 @@ class PluginRepository(private val context: Context) {
         private const val TAG = "PluginRepository"
         private const val SOURCE_FILE = ".lightmux-source.json"
         /** 内置插件。新增内置插件：放到 assets/ops/plugins/<id>/，再在这里登记。 */
-        val BUILTIN_IDS = listOf("docker")
+        val BUILTIN_IDS = listOf("docker", "nginx", "syshealth")
     }
 }

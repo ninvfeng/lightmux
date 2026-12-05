@@ -340,4 +340,42 @@ class PluginPackageTest {
         val r = runCatching { PluginPackage.unzip(zip("../evil.sh" to "x")) }
         assertTrue(r.exceptionOrNull() is PluginPackage.PackageException)
     }
+
+    @Test
+    fun `从 AI 回复与代码块中提取单文件插件 JSON`() {
+        val aiReply = "好的，这是为你生成的插件：\n```json\n{\"schema\":1,\"id\":\"a.b\"}\n```\n说明：支持一键修复。"
+        assertEquals("""{"schema":1,"id":"a.b"}""", PluginPackage.extractManifestJson(aiReply))
+        assertEquals("""{"schema":1,"id":"a.b"}""", PluginPackage.extractManifestJson("\uFEFF前文\r\n{\"schema\":1,\"id\":\"a.b\"}\r\n后文"))
+        assertEquals("""{"a":1}""", PluginPackage.extractManifestJson("""{"a":1}"""))
+    }
+
+    @Test
+    fun `单文件导出合并包内脚本且可重新解析`() {
+        val manifest = """{"schema":1,"id":"acme.demo","name":"Demo","version":"1.0.0","actions":[{"id":"status","kind":"check","script":"scripts/s.sh"}]}"""
+        val single = PluginPackage.toSingleFileJson(manifest, mapOf("scripts/s.sh" to "lm_check ok a A\n"))
+        val p = parseOk(single)
+        assertEquals("acme.demo", p.id)
+        assertEquals("lm_check ok a A\n", p.files["scripts/s.sh"])
+    }
+
+    @Test
+    fun `一键开发提示词按服务定制`() {
+        val tpl = "规范正文\n\n## 我的服务说明\n\n（占位）"
+        assertEquals(tpl, PluginPackage.customizeDevPrompt(tpl, "  ", ""))
+        val custom = PluginPackage.customizeDevPrompt(tpl, "内部 ERP", "systemd 部署，端口 8080")
+        assertTrue(custom.contains("规范正文"))
+        assertTrue(custom.contains("- 服务名称：内部 ERP"))
+        assertTrue(custom.contains("systemd 部署，端口 8080"))
+        assertFalse(custom.contains("（占位）"))
+    }
+
+    @Test
+    fun `URL 校验与规整`() {
+        assertEquals("https://example.com/p.json", PluginPackage.normalizeUrl("  https://example.com/p.json  "))
+        assertEquals("http://127.0.0.1:8080/p.zip", PluginPackage.normalizeUrl("http://127.0.0.1:8080/p.zip"))
+        assertNull(PluginPackage.normalizeUrl("ftp://example.com/p.zip"))
+        assertNull(PluginPackage.normalizeUrl("https://"))
+        assertNull(PluginPackage.normalizeUrl("https://bad host/p.json"))
+        assertNull(PluginPackage.normalizeUrl(""))
+    }
 }

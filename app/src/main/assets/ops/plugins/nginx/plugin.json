@@ -1,0 +1,129 @@
+{
+  "schema": 1,
+  "id": "nginx",
+  "name": "Nginx / OpenResty",
+  "version": "1.0.0",
+  "icon": "🌐",
+  "author": "lightmux 官方示例",
+  "description": "检查 Nginx / OpenResty 服务状态、配置语法、TLS 证书有效期、监听端口与错误日志，支持安全重载与一键排错",
+  "shell": "sh",
+  "panel": {
+    "refresh": "status",
+    "sections": [
+      {
+        "type": "stats",
+        "title": "概况",
+        "items": [
+          { "label": "版本", "value": "${version}", "status": "${installed_status}" },
+          { "label": "服务状态", "value": "${state}", "status": "${state_status}" },
+          { "label": "配置校验", "value": "${config_state}", "status": "${config_status}" },
+          { "label": "TLS 证书", "value": "${cert_summary}", "status": "${cert_status}" },
+          { "label": "监听端口", "value": "${ports_summary}" },
+          { "label": "近期错误", "value": "${errors}", "status": "${errors_status}" }
+        ]
+      },
+      { "type": "checks", "title": "健康检查" },
+      {
+        "type": "table",
+        "title": "TLS 证书",
+        "source": "certs",
+        "columns": [
+          { "key": "domain", "label": "域名 / 证书" },
+          { "key": "remaining", "label": "剩余有效期" },
+          { "key": "path", "label": "路径" }
+        ],
+        "status": "state",
+        "empty": "未检测到 HTTPS 证书"
+      },
+      {
+        "type": "table",
+        "title": "监听端口",
+        "source": "ports",
+        "columns": [
+          { "key": "listen", "label": "监听地址" },
+          { "key": "proto", "label": "协议" }
+        ],
+        "status": "state",
+        "empty": "没有监听端口"
+      },
+      {
+        "type": "actions",
+        "title": "运维操作",
+        "items": [
+          "reload",
+          "test_config",
+          "restart",
+          "logs",
+          "access_tail",
+          "install"
+        ]
+      },
+      { "type": "text", "title": "环境", "text": "${os} · 服务 ${service} · 配置文件 ${conf_path} · 日志 ${error_log}" }
+    ]
+  },
+  "ai": {
+    "context": "collect",
+    "hint": "常见故障与优先处理方式：1) 配置修改后必须先 test_config（nginx -t），语法有错绝不 reload 或 restart；2) 502 Bad Gateway 通常是 upstream 后端服务未启动、端口写错或连接被拒，检查 error.log 中的 upstream 地址并用 ss/curl 验证后端；3) 504 Gateway Timeout 通常是后端响应慢，需检查后端性能或调大 proxy_read_timeout；4) 413 Request Entity Too Large 需调大 client_max_body_size；5) Too many open files 需调大 worker_rlimit_nofile 与 systemd LimitNOFILE；6) 端口被占用（bind() to 0.0.0.0:80 failed）需查 ss -ltnp 找出冲突进程；7) 证书过期或临期（<14 天）需尽快续签并 reload；8) 优先使用平滑 reload，仅在 reload 无效或进程异常时才 restart。"
+  },
+  "actions": [
+    {
+      "id": "status", "label": "刷新状态", "kind": "check", "privilege": "root",
+      "script": "scripts/status.sh", "timeout": 45, "hidden": true,
+      "description": "检测 Nginx/OpenResty 版本、服务状态、配置语法、TLS 证书有效期、监听端口与近期错误"
+    },
+    {
+      "id": "collect", "label": "采集诊断信息", "kind": "check", "privilege": "root",
+      "script": "scripts/collect.sh", "timeout": 45, "hidden": true,
+      "description": "采集 nginx -t、服务状态、error.log、5xx 访问统计、监听端口与证书摘要"
+    },
+    {
+      "id": "reload", "label": "平滑重载配置", "kind": "action", "risk": "change", "privilege": "root",
+      "script": "scripts/reload.sh", "timeout": 60, "dryRun": true,
+      "description": "先执行 nginx -t 校验配置语法，通过后平滑 reload，不中断现有连接",
+      "confirm": "会先校验配置语法，通过后平滑重载配置；配置有误时不会改动运行中的服务。"
+    },
+    {
+      "id": "test_config", "label": "校验配置", "kind": "check", "privilege": "root",
+      "script": "scripts/test_config.sh", "timeout": 30,
+      "description": "执行 nginx -t 检查所有配置文件语法与引用文件"
+    },
+    {
+      "id": "restart", "label": "安全重启", "kind": "action", "risk": "change", "privilege": "root",
+      "script": "scripts/restart.sh", "timeout": 90, "dryRun": true,
+      "description": "先执行 nginx -t 校验，通过后重启 Nginx/OpenResty 服务",
+      "confirm": "会先校验配置再重启服务；重启瞬间活跃连接会短暂中断。日常改配置建议用「平滑重载」。"
+    },
+    {
+      "id": "start", "label": "启动服务", "kind": "action", "risk": "change", "privilege": "root",
+      "script": "scripts/start.sh", "timeout": 60, "hidden": true,
+      "description": "先校验配置再启动 Nginx/OpenResty 服务"
+    },
+    {
+      "id": "enable", "label": "设为开机自启", "kind": "action", "risk": "change", "privilege": "root",
+      "script": "scripts/enable.sh", "timeout": 60, "hidden": true,
+      "description": "启用 systemd 开机自启"
+    },
+    {
+      "id": "logs", "label": "错误日志", "kind": "check", "privilege": "root",
+      "script": "scripts/logs.sh", "timeout": 30,
+      "description": "查看最近的 Nginx 错误日志，支持按关键字过滤",
+      "params": [
+        { "id": "lines", "label": "行数", "type": "number", "default": 120, "pattern": "^[0-9]+$" },
+        { "id": "keyword", "label": "关键字过滤（可选）", "type": "string", "placeholder": "如 502 / upstream / emerg" }
+      ]
+    },
+    {
+      "id": "access_tail", "label": "访问与 5xx 统计", "kind": "check", "privilege": "root",
+      "script": "scripts/access_tail.sh", "timeout": 30,
+      "description": "统计最近访问日志中的状态码分布、高频 5xx 路径与来源 IP",
+      "params": [
+        { "id": "lines", "label": "分析最近行数", "type": "number", "default": 1000, "pattern": "^[0-9]+$" }
+      ]
+    },
+    {
+      "id": "install", "label": "安装 Nginx", "kind": "action", "risk": "change", "privilege": "root",
+      "script": "scripts/install.sh", "timeout": 900, "dryRun": true,
+      "description": "通过系统包管理器安装 Nginx 并设为开机自启"
+    }
+  ]
+}

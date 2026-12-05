@@ -49,8 +49,8 @@ to jump to another session.
 - **Port forwarding**: bring a web service on the server (say port `3000`) to the phone and open it
   inside the app. When an address like `http://127.0.0.1:3000` shows up in the terminal, one tap opens it
 - **Ops plugins**: a dedicated panel for each service on your server — status, health checks with one-tap fixes,
-  common actions. Ships with a Docker plugin (install, containers, registry mirrors, cleanup…); teams can build their own
-  by handing the built-in "dev prompt" to any AI. "AI diagnosis" finds the root cause and proposes steps you confirm one by one
+  common actions. Ships with built-in Docker, Nginx / OpenResty, and Linux system health plugins; teams can build their own
+  via the customizable "dev prompt" and import from file, folder, clipboard, or URL. "AI diagnosis" finds the root cause and proposes steps you confirm one by one
 - **Secure**: passwords and keys are encrypted with the system keystore; server fingerprints are
   remembered on first connect and a changed one is blocked; forwarded ports are reachable from this
   phone only

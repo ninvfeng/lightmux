@@ -27,9 +27,11 @@ import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.FolderZip
+import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.History
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -39,6 +41,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -65,6 +68,7 @@ import net.lighttools.lightmux.R
 import net.lighttools.lightmux.ops.ImportResult
 import net.lighttools.lightmux.ops.InstalledPlugin
 import net.lighttools.lightmux.ops.OpsAudit
+import net.lighttools.lightmux.ops.PluginPackage
 import net.lighttools.lightmux.ops.PluginRepository
 import net.lighttools.lightmux.ops.PluginSource
 import net.lighttools.lightmux.ui.common.BackButton
@@ -92,7 +96,12 @@ class OpsPluginsViewModel(val repo: PluginRepository, private val audit: OpsAudi
     fun importZip(uri: Uri) = run { repo.importZip(uri) }
     fun importFolder(uri: Uri) = run { repo.importFolder(uri) }
     fun importText(text: String) = run { repo.importText(text) }
+    fun importUrl(url: String) = run { repo.importUrl(url) }
     fun reimport(id: String) = run { repo.reimport(id) }
+
+    fun exportJson(id: String, onDone: (String?) -> Unit) {
+        viewModelScope.launch { onDone(repo.exportSingleFileJson(id)) }
+    }
 
     fun delete(id: String) {
         viewModelScope.launch { repo.delete(id) }
@@ -124,8 +133,12 @@ fun OpsPluginsScreen(
     val installed by vm.repo.installed.collectAsState()
     val broken by vm.repo.broken.collectAsState()
     val copied = stringResource(R.string.ops_copied)
+    val exportFailed = stringResource(R.string.ops_export_failed)
     var pendingDelete by remember { mutableStateOf<InstalledPlugin?>(null) }
+    var inspecting by remember { mutableStateOf<InstalledPlugin?>(null) }
     var showAudit by remember { mutableStateOf(false) }
+    var showUrlImport by remember { mutableStateOf(false) }
+    var showDevPrompt by remember { mutableStateOf(false) }
 
     val zipPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> uri?.let(vm::importZip) }
     val folderPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri -> uri?.let(vm::importFolder) }
@@ -152,7 +165,8 @@ fun OpsPluginsScreen(
             items(installed, key = { it.plugin.id }) { p ->
                 PluginRow(
                     p = p,
-                    onClick = onOpenPlugin?.let { open -> { open(p.plugin.id) } },
+                    onClick = onOpenPlugin?.let { open -> { open(p.plugin.id) } } ?: { inspecting = p },
+                    onDetails = { inspecting = p },
                     onReload = { vm.reimport(p.plugin.id) },
                     onDelete = { pendingDelete = p },
                 )
@@ -179,10 +193,13 @@ fun OpsPluginsScreen(
                     val text = readClipboard(context)
                     if (text.isNullOrBlank()) copyToClipboardToast(context, emptyClipboard) else vm.importText(text)
                 }
+                ToolRow(Icons.Default.Link, stringResource(R.string.ops_import_url), stringResource(R.string.ops_import_url_desc)) {
+                    showUrlImport = true
+                }
                 HorizontalDivider(Modifier.padding(top = 8.dp))
                 SectionTitle(stringResource(R.string.ops_dev_section))
                 ToolRow(Icons.Default.ContentCopy, stringResource(R.string.ops_dev_prompt), stringResource(R.string.ops_dev_prompt_desc)) {
-                    copyToClipboard(context, vm.repo.devPrompt, copied)
+                    showDevPrompt = true
                 }
                 ToolRow(Icons.Default.AutoAwesome, stringResource(R.string.ops_ai_settings), stringResource(R.string.ops_ai_settings_value), onOpenAiSettings)
                 Spacer(Modifier.height(24.dp))
@@ -198,6 +215,34 @@ fun OpsPluginsScreen(
             confirmLabel = stringResource(R.string.delete),
             onConfirm = { vm.delete(p.plugin.id); pendingDelete = null },
             onDismiss = { pendingDelete = null },
+        )
+    }
+    if (showUrlImport) {
+        ImportUrlDialog(
+            onImport = { url -> showUrlImport = false; vm.importUrl(url) },
+            onDismiss = { showUrlImport = false },
+        )
+    }
+    if (showDevPrompt) {
+        DevPromptDialog(
+            onCopy = { name, desc ->
+                val prompt = PluginPackage.customizeDevPrompt(vm.repo.devPrompt, name, desc)
+                copyToClipboard(context, prompt, copied)
+                showDevPrompt = false
+            },
+            onDismiss = { showDevPrompt = false },
+        )
+    }
+    inspecting?.let { p ->
+        PluginDetailDialog(
+            p = p,
+            onExportJson = {
+                vm.exportJson(p.plugin.id) { json ->
+                    if (json != null) copyToClipboard(context, json, copied)
+                    else copyToClipboardToast(context, exportFailed)
+                }
+            },
+            onDismiss = { inspecting = null },
         )
     }
     if (showAudit) {
@@ -230,7 +275,13 @@ private fun copyToClipboardToast(context: Context, text: String) {
 }
 
 @Composable
-private fun PluginRow(p: InstalledPlugin, onClick: (() -> Unit)?, onReload: () -> Unit, onDelete: () -> Unit) {
+private fun PluginRow(
+    p: InstalledPlugin,
+    onClick: (() -> Unit)?,
+    onDetails: () -> Unit,
+    onReload: () -> Unit,
+    onDelete: () -> Unit,
+) {
     var menu by remember { mutableStateOf(false) }
     val src = p.source
     Row(
@@ -257,17 +308,28 @@ private fun PluginRow(p: InstalledPlugin, onClick: (() -> Unit)?, onReload: () -
             }
             p.warnings.forEach { Text(it, style = MaterialTheme.typography.bodySmall, color = Warn) }
         }
-        if (src is PluginSource.Imported) {
-            Box {
-                IconButton(onClick = { menu = true }) { Icon(Icons.Default.MoreVert, stringResource(R.string.more)) }
-                DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                    if (src.kind == PluginSource.FOLDER) {
-                        DropdownMenuItem(
-                            text = { Text(stringResource(R.string.ops_reload)) },
-                            leadingIcon = { Icon(Icons.Default.Refresh, null) },
-                            onClick = { menu = false; onReload() },
-                        )
-                    }
+        Box {
+            IconButton(onClick = { menu = true }) { Icon(Icons.Default.MoreVert, stringResource(R.string.more)) }
+            DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                DropdownMenuItem(
+                    text = { Text(stringResource(R.string.ops_details)) },
+                    leadingIcon = { Icon(Icons.Default.Info, null) },
+                    onClick = { menu = false; onDetails() },
+                )
+                if (src is PluginSource.Imported && (src.kind == PluginSource.FOLDER || src.kind == PluginSource.URL)) {
+                    DropdownMenuItem(
+                        text = {
+                            Text(
+                                stringResource(
+                                    if (src.kind == PluginSource.URL) R.string.ops_reload_url else R.string.ops_reload
+                                )
+                            )
+                        },
+                        leadingIcon = { Icon(Icons.Default.Refresh, null) },
+                        onClick = { menu = false; onReload() },
+                    )
+                }
+                if (src is PluginSource.Imported) {
                     DropdownMenuItem(
                         text = { Text(stringResource(R.string.delete)) },
                         leadingIcon = { Icon(Icons.Default.Delete, null) },
@@ -277,6 +339,147 @@ private fun PluginRow(p: InstalledPlugin, onClick: (() -> Unit)?, onReload: () -
             }
         }
     }
+}
+
+@Composable
+private fun ImportUrlDialog(onImport: (String) -> Unit, onDismiss: () -> Unit) {
+    var url by remember { mutableStateOf("") }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.ops_import_url)) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = url,
+                    onValueChange = { url = it },
+                    label = { Text(stringResource(R.string.ops_import_url_label)) },
+                    placeholder = { Text("https://example.com/my-plugin.json") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Text(
+                    stringResource(R.string.ops_import_url_hint),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = { onImport(url) }, enabled = PluginPackage.normalizeUrl(url) != null) {
+                Text(stringResource(R.string.ops_import_action))
+            }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.cancel)) } },
+    )
+}
+
+@Composable
+private fun DevPromptDialog(onCopy: (serviceName: String, serviceDesc: String) -> Unit, onDismiss: () -> Unit) {
+    var name by remember { mutableStateOf("") }
+    var desc by remember { mutableStateOf("") }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.ops_dev_prompt_title)) },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    stringResource(R.string.ops_dev_prompt_intro),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = { name = it },
+                    label = { Text(stringResource(R.string.ops_dev_service_name)) },
+                    placeholder = { Text(stringResource(R.string.ops_dev_service_name_hint)) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = desc,
+                    onValueChange = { desc = it },
+                    label = { Text(stringResource(R.string.ops_dev_service_desc)) },
+                    placeholder = { Text(stringResource(R.string.ops_dev_service_desc_hint)) },
+                    minLines = 3,
+                    maxLines = 6,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = { onCopy(name, desc) }) {
+                Text(stringResource(R.string.ops_dev_prompt_copy))
+            }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.cancel)) } },
+    )
+}
+
+@Composable
+private fun PluginDetailDialog(p: InstalledPlugin, onExportJson: () -> Unit, onDismiss: () -> Unit) {
+    val plugin = p.plugin
+    val sourceText = when (val s = p.source) {
+        is PluginSource.Builtin -> stringResource(R.string.ops_builtin)
+        is PluginSource.Imported -> {
+            val label = when (s.kind) {
+                PluginSource.ZIP -> stringResource(R.string.ops_source_zip)
+                PluginSource.FOLDER -> stringResource(R.string.ops_source_folder)
+                PluginSource.TEXT -> stringResource(R.string.ops_source_text)
+                PluginSource.URL -> stringResource(R.string.ops_source_url)
+                else -> s.kind
+            }
+            if (s.kind == PluginSource.URL && !s.uri.isNullOrBlank()) "$label · ${s.uri}" else label
+        }
+    }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("${plugin.icon.ifBlank { "🧩" }} ${plugin.name}") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    stringResource(R.string.ops_detail_meta, plugin.id, plugin.version, plugin.shell),
+                    style = MaterialTheme.typography.bodySmall,
+                    fontFamily = FontFamily.Monospace,
+                )
+                if (plugin.author.isNotBlank()) {
+                    Text(stringResource(R.string.ops_detail_author, plugin.author), style = MaterialTheme.typography.bodySmall)
+                }
+                Text(
+                    stringResource(R.string.ops_detail_source, sourceText),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                if (plugin.description.isNotBlank()) {
+                    Text(plugin.description, style = MaterialTheme.typography.bodyMedium)
+                }
+                HorizontalDivider(Modifier.padding(vertical = 4.dp))
+                Text(
+                    stringResource(R.string.ops_detail_actions, plugin.actions.size),
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+                plugin.actions.forEach { a ->
+                    Row(
+                        Modifier.fillMaxWidth().padding(vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text("${a.label} (${a.id})", style = MaterialTheme.typography.bodySmall)
+                            if (a.description.isNotBlank()) {
+                                Text(a.description, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        }
+                        RiskBadge(a.risk)
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onExportJson) { Text(stringResource(R.string.ops_export_json)) }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.ops_close)) } },
+    )
 }
 
 @Composable

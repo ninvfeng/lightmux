@@ -77,4 +77,61 @@ object PluginPackage {
         if (out.isEmpty()) throw PackageException("压缩包是空的或不是 zip 格式")
         return out
     }
+
+    /**
+     * 从剪贴板或 AI 回复中提取单文件插件 JSON：
+     * AI 常在 ```json 代码块前后附带解释说明，先抽代码块，再兜底取首 `{` 到尾 `}`。
+     */
+    fun extractManifestJson(raw: String): String {
+        val cleaned = raw.removePrefix("\uFEFF").replace("\r\n", "\n").trim()
+        // 优先提取 ```json ... ``` 或 ``` ... ``` 中的 JSON 对象
+        val fence = Regex("```(?:json)?\\s*\\n(\\{.*?\\})\\s*\\n```", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE))
+        fence.find(cleaned)?.let { return it.groupValues[1].trim() }
+        val start = cleaned.indexOf('{')
+        val end = cleaned.lastIndexOf('}')
+        if (start >= 0 && end > start) return cleaned.substring(start, end + 1).trim()
+        return cleaned
+    }
+
+    /**
+     * 把目录/内置插件打包成单文件 JSON（内嵌 files），方便分享给同事或贴给 AI 当模板改写。
+     */
+    fun toSingleFileJson(manifestText: String, files: Map<String, String>): String {
+        val obj = Json.parseObject(manifestText).toMutableMap()
+        val merged = LinkedHashMap<String, String>()
+        obj.obj("files")?.forEach { (k, v) -> if (v is String) merged[k] = v }
+        merged.putAll(files)
+        if (merged.isNotEmpty()) obj["files"] = merged
+        return Json.stringify(obj)
+    }
+
+    /**
+     * 按用户填写的服务名与说明定制一键开发提示词；留空时返回原模板。
+     */
+    fun customizeDevPrompt(template: String, serviceName: String, serviceDesc: String): String {
+        val name = serviceName.trim()
+        val desc = serviceDesc.trim()
+        if (name.isEmpty() && desc.isEmpty()) return template
+        val marker = "## 我的服务说明"
+        val head = template.substringBefore(marker).trimEnd()
+        return buildString {
+            append(head)
+            append("\n\n")
+            append(marker)
+            append("\n\n")
+            if (name.isNotEmpty()) appendLine("- 服务名称：$name")
+            if (desc.isNotEmpty()) appendLine(desc)
+        }
+    }
+
+    /** 校验并规整插件下载 URL，仅允许 http/https。不合法返回 null。 */
+    fun normalizeUrl(raw: String): String? {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return null
+        val lower = trimmed.lowercase()
+        if (!lower.startsWith("https://") && !lower.startsWith("http://")) return null
+        val hostPart = trimmed.substringAfter("://").substringBefore('/').substringBefore('?').substringBefore('#')
+        if (hostPart.isBlank() || hostPart.any { it.isWhitespace() }) return null
+        return trimmed
+    }
 }
