@@ -529,7 +529,7 @@
     <string name="ops_source_zip">本地文件</string>
     <string name="ops_source_folder">本地目录</string>
     <string name="ops_source_text">剪贴板</string>
-    <string name="ops_source_url">URL</string>
+    <string name="ops_source_url">URL 地址</string>
     <string name="ops_detail_actions">包含动作（%1$d）</string>
     <string name="ops_delete_confirm">删除 %1$s？</string>
     <string name="ops_delete_message">只从本机移除插件，不影响服务器。</string>
