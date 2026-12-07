@@ -5,6 +5,7 @@ lm_kv os "$LM_OS_NAME · $LM_ARCH"
 
 BIN=$(nginx_bin)
 if [ -z "$BIN" ]; then
+  lm_absent "未安装 Nginx / OpenResty"
   lm_kv version "未安装"; lm_kv installed_status fail
   lm_kv state "-"; lm_kv state_status unknown
   lm_kv config_state "-"; lm_kv config_status unknown

@@ -64,6 +64,8 @@
 
 **每个必备动作建议**：一个 `status`（kind=check，作为面板 refresh），一个 `collect`（kind=check，hidden，供 AI 诊断采集日志），若干修复 / 运维动作。
 
+**综合巡检**：App 的「一键综合巡检」会对一台主机批量执行所有插件的 `panel.refresh` 动作并汇总，所以 refresh 脚本要能独立判断健康状况：异常输出 `fail`、需关注输出 `warn`；服务没部署时调用 `lm_absent` 并正常 `exit 0`——调用后巡检只显示「未部署」，同次输出的检查项（比如带「安装」修复按钮的 fail）只在插件面板里显示，不计入巡检异常，否则没装这个服务的机器每次巡检都报红。面板 `stats` 区块的标签与取值会作为巡检报告里的「关键指标」。
+
 ## 三、专属面板 panel（声明式 UI）
 
 ```
@@ -121,6 +123,7 @@
 | `lm_kv <key> <value>` | 输出键值数据，面板用 `${key}` 引用 |
 | `lm_check <ok\|warn\|fail\|unknown\|info> <id> <标题> [详情] [修复动作id] [修复按钮文字] [参数k=v ...]` | 输出一条检查结果。例：`lm_check fail svc "服务未运行" "$detail" restart "重启服务"`；带参数：`lm_check warn disk "磁盘 92%" "" cleanup "清理" days=7` |
 | `lm_row <表名> k=v k=v ...` | 输出表格的一行，例：`lm_row instances name="$n" mem="$m" state=ok` |
+| `lm_absent [说明]` | 声明本机没有部署这个服务（未安装、也没找到容器）。综合巡检会把插件归为「未部署」而不是异常，例：`lm_absent "未检测到 Redis"` |
 | `lm_step <标题>` | 任务步骤标题 |
 | `lm_progress <0-100>` | 进度条 |
 | `lm_result <ok\|warn\|fail> <消息>` | 任务最终结论 |
@@ -275,7 +278,7 @@
     }
   ],
   "files": {
-    "scripts/status.sh": "# 刷新面板：服务状态、配置检查、端口、最近错误\nif ! command -v nginx >/dev/null 2>&1; then\n  lm_kv version \"未安装\"; lm_kv state \"-\"\n  lm_check fail installed \"未安装 Nginx\" \"$LM_OS_NAME\" install \"安装 Nginx\"\n  exit 0\nfi\nver=$(nginx -v 2>&1 | sed 's#.*nginx/##')\nlm_kv version \"$ver\"\nif [ \"$LM_INIT\" = systemd ] && systemctl is-active --quiet nginx; then\n  lm_kv state \"运行中\"; lm_kv state_status ok\n  lm_check ok running \"Nginx 运行中\"\nelse\n  lm_kv state \"未运行\"; lm_kv state_status fail\n  lm_check fail running \"Nginx 未运行\" \"$(journalctl -u nginx -n 3 --no-pager -o cat 2>/dev/null | tail -n 1)\" restart \"启动 Nginx\"\nfi\nif out=$(nginx -t 2>&1); then\n  lm_check ok config \"配置语法正确\"\nelse\n  lm_check fail config \"配置有错误\" \"$(printf '%s' \"$out\" | grep -m1 emerg)\"\nfi\nerrs=$(tail -n 500 /var/log/nginx/error.log 2>/dev/null | grep -c '\\[error\\]')\nlm_kv errors \"${errs:-0}\"\n[ \"${errs:-0}\" -gt 20 ] && lm_check warn errors \"最近 500 行日志里有 $errs 条 error\" \"\" logs \"查看日志\"\nss -ltnp 2>/dev/null | grep nginx | awk '{print $4}' | sort -u | while read -r addr; do\n  lm_row ports listen=\"$addr\"\ndone\nexit 0\n",
+    "scripts/status.sh": "# 刷新面板：服务状态、配置检查、端口、最近错误\nif ! command -v nginx >/dev/null 2>&1; then\n  lm_absent \"未安装 Nginx\"; lm_kv version \"未安装\"; lm_kv state \"-\"\n  lm_check fail installed \"未安装 Nginx\" \"$LM_OS_NAME\" install \"安装 Nginx\"\n  exit 0\nfi\nver=$(nginx -v 2>&1 | sed 's#.*nginx/##')\nlm_kv version \"$ver\"\nif [ \"$LM_INIT\" = systemd ] && systemctl is-active --quiet nginx; then\n  lm_kv state \"运行中\"; lm_kv state_status ok\n  lm_check ok running \"Nginx 运行中\"\nelse\n  lm_kv state \"未运行\"; lm_kv state_status fail\n  lm_check fail running \"Nginx 未运行\" \"$(journalctl -u nginx -n 3 --no-pager -o cat 2>/dev/null | tail -n 1)\" restart \"启动 Nginx\"\nfi\nif out=$(nginx -t 2>&1); then\n  lm_check ok config \"配置语法正确\"\nelse\n  lm_check fail config \"配置有错误\" \"$(printf '%s' \"$out\" | grep -m1 emerg)\"\nfi\nerrs=$(tail -n 500 /var/log/nginx/error.log 2>/dev/null | grep -c '\\[error\\]')\nlm_kv errors \"${errs:-0}\"\n[ \"${errs:-0}\" -gt 20 ] && lm_check warn errors \"最近 500 行日志里有 $errs 条 error\" \"\" logs \"查看日志\"\nss -ltnp 2>/dev/null | grep nginx | awk '{print $4}' | sort -u | while read -r addr; do\n  lm_row ports listen=\"$addr\"\ndone\nexit 0\n",
     "scripts/restart.sh": "# 先校验配置再重启，配置有错时绝不重启（否则会把正在运行的 Nginx 停掉）\nnginx -t || lm_die \"配置校验失败，未重启\" 20\nlm_step \"重启 Nginx\"\nlm_run systemctl restart nginx || lm_die \"重启失败\"\nlm_result ok \"Nginx 已重启\"\n",
     "scripts/install.sh": "if command -v nginx >/dev/null 2>&1; then lm_result ok \"已安装，无需重复安装\"; exit 10; fi\nlm_step \"安装 Nginx（$LM_PKG）\"\ncase \"$LM_PKG\" in\n  apt-get) lm_run apt-get update && lm_run env DEBIAN_FRONTEND=noninteractive apt-get install -y nginx ;;\n  dnf|yum) lm_run \"$LM_PKG\" install -y nginx ;;\n  *) lm_die \"不支持的包管理器：${LM_PKG:-无}\" 20 ;;\nesac || lm_die \"安装失败\"\nlm_run systemctl enable --now nginx || lm_die \"启动失败\"\nlm_result ok \"Nginx 安装完成\"\n",
     "scripts/logs.sh": "tail -n \"${LM_PARAM_LINES:-100}\" /var/log/nginx/error.log 2>&1\n",
@@ -288,6 +291,7 @@
 
 - [ ] JSON 合法，`files` 里包含所有 `script` 引用的文件
 - [ ] 有 `status`（check）作为 `panel.refresh`，有 `collect`（check, hidden）作为 `ai.context`
+- [ ] 服务未安装 / 未部署时 status 调用了 `lm_absent`，且退出码为 0
 - [ ] 面板 / 修复按钮 / 行按钮引用的动作 id 都存在，传的参数都在该动作的 params 里声明过
 - [ ] check 动作 risk 为 read 且只读；改动类动作幂等、改配置前备份、高危动作标 danger
 - [ ] 脚本没有 source lm.sh、没有交互式命令、没有 bash 专有语法（shell=sh 时）

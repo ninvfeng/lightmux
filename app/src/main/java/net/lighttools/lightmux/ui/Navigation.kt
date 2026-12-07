@@ -5,6 +5,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.listSaver
+import net.lighttools.lightmux.ops.ActionRef
 
 /**
  * 全应用的页面集合。
@@ -80,8 +81,16 @@ sealed interface Screen {
      */
     data class OpsPlugins(val hostId: String?) : Screen
 
-    /** 某个插件在某台主机上的专属面板。 */
-    data class OpsPanel(val hostId: String, val pluginId: String) : Screen
+    /**
+     * 某个插件在某台主机上的专属面板。
+     *
+     * [pending] = 从综合巡检的 AI 关联分析跳过来时要执行的动作：进面板后直接弹它的表单 / 确认框，
+     * 确认、预演、审计全走面板那一套。不参与进程恢复——恢复后再弹一个过期的确认框反而吓人。
+     */
+    data class OpsPanel(val hostId: String, val pluginId: String, val pending: ActionRef? = null) : Screen
+
+    /** 某台主机的一键综合巡检：批量跑多个插件的健康检查并汇总。 */
+    data class OpsInspect(val hostId: String) : Screen
 
     /** AI 诊断用的接口配置。 */
     data object OpsAiSettings : Screen
@@ -140,6 +149,7 @@ class Navigator(initial: List<Screen> = listOf(Screen.Home)) {
                         is Screen.OpsAiSettings -> "opsAi"
                         is Screen.OpsPlugins -> "opsPlugins:${screen.hostId.orEmpty()}"
                         is Screen.OpsPanel -> "opsPanel:${screen.hostId}:${screen.pluginId}"
+                        is Screen.OpsInspect -> "opsInspect:${screen.hostId}"
                         is Screen.Monitor -> "monitor:${screen.hostId}"
                         is Screen.Forward -> "forward:${screen.hostId}"
                         is Screen.HostEdit -> if (screen.duplicate) "hostCopy:${screen.hostId.orEmpty()}"
@@ -169,6 +179,7 @@ class Navigator(initial: List<Screen> = listOf(Screen.Home)) {
                             val parts = s.removePrefix("opsPanel:").split(':')
                             if (parts.size == 2) Screen.OpsPanel(parts[0], parts[1]) else null
                         }
+                        s.startsWith("opsInspect:") -> Screen.OpsInspect(s.removePrefix("opsInspect:"))
                         s.startsWith("monitor:") -> Screen.Monitor(s.removePrefix("monitor:"))
                         s.startsWith("forward:") -> Screen.Forward(s.removePrefix("forward:"))
                         s.startsWith("web:") -> Screen.Web(s.removePrefix("web:"))

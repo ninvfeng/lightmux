@@ -146,36 +146,43 @@ object AiDiagnosis {
         val end = reply.lastIndexOf('}')
         if (start < 0 || end <= start) return null
         val obj = runCatching { Json.parseObject(reply.substring(start, end + 1)) }.getOrNull() ?: return null
-        val steps = obj.list("steps").orEmpty().mapNotNull { it as? Map<*, *> }.map { raw ->
-            @Suppress("UNCHECKED_CAST")
-            val s = raw as Map<String, Any?>
-            val title = s.str("title").orEmpty().ifBlank { "处理步骤" }
-            val reason = s.str("reason").orEmpty()
-            val declared = Risk.of(s.str("risk")) ?: Risk.Change
-            val actionId = s.str("action")?.trim().orEmpty()
-            val command = s.str("command")?.trim().orEmpty()
-            when {
-                actionId.isNotEmpty() -> {
-                    val action = plugin.action(actionId)
-                    if (action == null) {
-                        Step.Note(title, "AI 引用了插件里不存在的动作「$actionId」，已忽略。$reason")
-                    } else {
-                        val params = s.obj("params").orEmpty()
-                            .filterKeys { k -> action.params.any { it.id == k } }
-                            .mapValues { (_, v) -> if (v is String) v else Json.stringify(v) }
-                        Step.PluginAction(title, reason, ActionRef(action.id, action.label, params), Risk.max(action.risk, declared))
-                    }
-                }
-                command.isNotEmpty() -> Step.Command(title, reason, command, Risk.max(declared, CommandRisk.classify(command)))
-                else -> Step.Note(title, reason)
-            }
-        }
+        @Suppress("UNCHECKED_CAST")
+        val steps = obj.list("steps").orEmpty().mapNotNull { it as? Map<*, *> }.map { stepOf(it as Map<String, Any?>, plugin) }
         return Advice(
             summary = obj.str("summary").orEmpty(),
             severity = obj.str("severity")?.takeIf { it in setOf("ok", "warn", "critical") } ?: "warn",
             rootCause = obj.str("root_cause").orEmpty(),
             steps = steps,
         )
+    }
+
+    /**
+     * 回复里的一步 → [Step]。单插件诊断与综合巡检的跨服务分析共用这一份规则：
+     * 动作必须是该插件声明过的、参数只留声明过的、风险只升不降。
+     *
+     * @param plugin null = AI 指向了不存在 / 没参与巡检的插件，带动作的步骤降级为 [Step.Note]
+     */
+    fun stepOf(s: Map<String, Any?>, plugin: OpsPlugin?): Step {
+        val title = s.str("title").orEmpty().ifBlank { "处理步骤" }
+        val reason = s.str("reason").orEmpty()
+        val declared = Risk.of(s.str("risk")) ?: Risk.Change
+        val actionId = s.str("action")?.trim().orEmpty()
+        val command = s.str("command")?.trim().orEmpty()
+        return when {
+            actionId.isNotEmpty() -> {
+                val action = plugin?.action(actionId)
+                if (action == null) {
+                    Step.Note(title, "AI 引用了插件里不存在的动作「$actionId」，已忽略。$reason")
+                } else {
+                    val params = s.obj("params").orEmpty()
+                        .filterKeys { k -> action.params.any { it.id == k } }
+                        .mapValues { (_, v) -> if (v is String) v else Json.stringify(v) }
+                    Step.PluginAction(title, reason, ActionRef(action.id, action.label, params), Risk.max(action.risk, declared))
+                }
+            }
+            command.isNotEmpty() -> Step.Command(title, reason, command, Risk.max(declared, CommandRisk.classify(command)))
+            else -> Step.Note(title, reason)
+        }
     }
 }
 

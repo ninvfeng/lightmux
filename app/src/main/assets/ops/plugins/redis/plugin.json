@@ -1,0 +1,196 @@
+{
+  "schema": 1,
+  "id": "redis",
+  "name": "Redis",
+  "version": "1.0.0",
+  "icon": "🟥",
+  "author": "lightmux 官方示例",
+  "description": "自动识别宿主机 systemd 与 Docker 容器部署及密码，查看内存使用率、碎片率、连接、RDB/AOF 持久化、复制与 Key 数量，支持安全重启、快照、内存上限、慢日志与只读安全巡检",
+  "shell": "sh",
+  "panel": {
+    "refresh": "status",
+    "sections": [
+      {
+        "type": "stats",
+        "title": "概况",
+        "items": [
+          { "label": "版本", "value": "${version}", "status": "${state_status}" },
+          { "label": "部署形态", "value": "${mode}", "status": "${mode_status}" },
+          { "label": "内存", "value": "${mem}", "status": "${mem_status}" },
+          { "label": "碎片率", "value": "${frag}", "status": "${frag_status}" },
+          { "label": "连接数", "value": "${conn}", "status": "${conn_status}" },
+          { "label": "持久化", "value": "${persist}", "status": "${persist_status}" },
+          { "label": "主从复制", "value": "${repl}", "status": "${repl_status}" },
+          { "label": "Key 数量", "value": "${keys}" },
+          { "label": "吞吐", "value": "${ops}" },
+          { "label": "已运行", "value": "${uptime}" }
+        ]
+      },
+      { "type": "checks", "title": "健康检查" },
+      {
+        "type": "table",
+        "title": "Keyspace",
+        "source": "keyspace",
+        "columns": [
+          { "key": "db", "label": "库" },
+          { "key": "keys", "label": "Key 数" },
+          { "key": "expires", "label": "带过期时间" }
+        ],
+        "empty": "没有数据"
+      },
+      {
+        "type": "actions",
+        "title": "巡检与排查",
+        "items": [ "security_audit", "config_check", "slowlog", "clients", "memory_doctor", "bigkeys", "logs" ]
+      },
+      {
+        "type": "actions",
+        "title": "运维操作",
+        "items": [ "restart", "bgsave", "aof_rewrite", "set_maxmemory", "set_credentials" ]
+      },
+      {
+        "type": "table",
+        "title": "检测到的实例",
+        "source": "instances",
+        "columns": [
+          { "key": "name", "label": "实例" },
+          { "key": "kind", "label": "类型" },
+          { "key": "state_text", "label": "状态" },
+          { "key": "current", "label": "" }
+        ],
+        "status": "state",
+        "actions": [
+          { "action": "select_target", "label": "管理此实例", "params": { "target": "${row.target}" } }
+        ],
+        "empty": "未检测到实例"
+      },
+      { "type": "text", "title": "环境", "text": "${os} · 连接地址 ${endpoint}" }
+    ]
+  },
+  "ai": {
+    "context": "collect",
+    "hint": "部署形态可能是宿主机 systemd 或 Docker 容器，插件已自动识别并读取密码。常见故障与处理：1) OOM command not allowed：内存达到 maxmemory 且策略为 noeviction，纯缓存可用 set_maxmemory 改为 allkeys-lru 或调大上限，存业务数据时只能扩容或清理；2) 未设 maxmemory 且占用系统内存高：有被系统 OOM Kill 的风险，用 set_maxmemory 设为物理内存 50%~70%；3) MISCONF / RDB 快照失败：多为磁盘满、目录无写权限、fork 失败（vm.overcommit_memory=0），处理后用 bgsave 重试；4) 碎片率 >1.5 且内存较大：可开启 activedefrag 或低峰期重启；碎片率 <1 说明在用 Swap；5) 延迟高：先 slowlog 看阻塞命令（KEYS、大 Key 操作），再 bigkeys 找大 Key；6) 连接数高 / 被拒绝：clients 看来源，多为连接池配置或泄漏；7) 认证失败：用 set_credentials 配置密码；8) 从库链路断开：检查主库存活、网络与 masterauth；9) restart 前会先做快照，属于高危操作，会中断全部连接。"
+  },
+  "actions": [
+    {
+      "id": "status", "label": "刷新状态", "kind": "check", "privilege": "root",
+      "script": "scripts/status.sh", "timeout": 45, "hidden": true,
+      "description": "识别部署形态与密码，采集版本、内存、碎片率、连接、持久化、复制、Keyspace 与慢日志数量"
+    },
+    {
+      "id": "collect", "label": "采集诊断信息", "kind": "check", "privilege": "root",
+      "script": "scripts/collect.sh", "timeout": 60, "hidden": true,
+      "description": "采集服务 / 容器状态、日志、INFO、关键配置与慢日志"
+    },
+    {
+      "id": "security_audit", "label": "安全巡检", "kind": "check", "privilege": "root",
+      "script": "scripts/security_audit.sh", "timeout": 45,
+      "description": "只读检查密码、端口暴露、protected-mode、高危命令、运行用户与版本生命周期"
+    },
+    {
+      "id": "config_check", "label": "配置检查", "kind": "check", "privilege": "root",
+      "script": "scripts/config_check.sh", "timeout": 30,
+      "description": "列出关键配置（密码脱敏）并提示不合理配置"
+    },
+    {
+      "id": "slowlog", "label": "慢日志", "kind": "check", "privilege": "root",
+      "script": "scripts/slowlog.sh", "timeout": 30,
+      "description": "最近的慢命令：时间、耗时与命令",
+      "params": [
+        { "id": "count", "label": "条数", "type": "number", "default": 20, "pattern": "^[0-9]+$" }
+      ]
+    },
+    {
+      "id": "clients", "label": "连接来源", "kind": "check", "privilege": "root",
+      "script": "scripts/clients.sh", "timeout": 30,
+      "description": "按来源 IP / 客户端名统计连接，列出空闲最久与输出缓冲最大的连接"
+    },
+    {
+      "id": "memory_doctor", "label": "内存诊断", "kind": "check", "privilege": "root",
+      "script": "scripts/memory_doctor.sh", "timeout": 30,
+      "description": "MEMORY DOCTOR 与内存构成、碎片相关指标"
+    },
+    {
+      "id": "bigkeys", "label": "大 Key 扫描", "kind": "check", "privilege": "root",
+      "script": "scripts/bigkeys.sh", "timeout": 180,
+      "description": "redis-cli --bigkeys 用 SCAN 遍历找出各类型最大的 Key（带限速，不阻塞服务；Key 多时较慢）"
+    },
+    {
+      "id": "logs", "label": "日志", "kind": "check", "privilege": "root",
+      "script": "scripts/logs.sh", "timeout": 30,
+      "description": "查看 Redis 日志（容器为 docker logs），支持关键字过滤",
+      "params": [
+        { "id": "lines", "label": "行数", "type": "number", "default": 200, "pattern": "^[0-9]+$" },
+        { "id": "keyword", "label": "关键字过滤（可选）", "type": "string", "placeholder": "如 # / MISCONF / OOM / fork" }
+      ]
+    },
+    {
+      "id": "restart", "label": "安全重启", "kind": "action", "risk": "danger", "privilege": "root",
+      "script": "scripts/restart.sh", "timeout": 900, "dryRun": true,
+      "description": "开启 RDB 时先做一次快照，成功后才重启服务 / 容器，并等待 PING 通",
+      "confirm": "重启会断开全部连接，加载数据期间服务不可用；未开启持久化时重启后数据全部清空。快照失败时不会重启。"
+    },
+    {
+      "id": "start", "label": "启动服务", "kind": "action", "risk": "change", "privilege": "root",
+      "script": "scripts/start.sh", "timeout": 180, "hidden": true, "dryRun": true,
+      "description": "启动 Redis（systemd 服务或 Docker 容器），并等待 PING 通"
+    },
+    {
+      "id": "enable", "label": "设为开机自启", "kind": "action", "risk": "change", "privilege": "root",
+      "script": "scripts/enable.sh", "timeout": 30, "hidden": true,
+      "description": "启用 systemd 开机自启（仅宿主机部署）"
+    },
+    {
+      "id": "bgsave", "label": "立即快照", "kind": "action", "risk": "change", "privilege": "root",
+      "script": "scripts/bgsave.sh", "timeout": 960, "dryRun": true,
+      "description": "BGSAVE 生成 RDB 快照并等待完成；fork 时会短暂占用额外内存",
+      "confirm": "fork 子进程写快照，数据量大时会占用较多内存与磁盘 IO。"
+    },
+    {
+      "id": "aof_rewrite", "label": "AOF 重写", "kind": "action", "risk": "change", "privilege": "root",
+      "script": "scripts/aof_rewrite.sh", "timeout": 960, "dryRun": true,
+      "description": "BGREWRITEAOF 压缩 AOF 文件（未开启 AOF 时跳过）",
+      "confirm": "fork 子进程重写 AOF，数据量大时会占用较多内存与磁盘 IO。"
+    },
+    {
+      "id": "set_maxmemory", "label": "设置内存上限", "kind": "action", "risk": "change", "privilege": "root",
+      "script": "scripts/set_maxmemory.sh", "timeout": 30, "dryRun": true,
+      "description": "CONFIG SET maxmemory / maxmemory-policy 立即生效，可选写回配置文件",
+      "confirm": "新上限小于已用内存时会立即开始淘汰 Key；存业务数据（非缓存）的实例请谨慎选择淘汰策略。",
+      "params": [
+        { "id": "size", "label": "内存上限", "type": "string", "default": "2gb", "required": true, "pattern": "^[0-9]+([kKmMgG][bB])?$", "help": "如 512mb、2gb；0 = 不限制" },
+        {
+          "id": "policy", "label": "淘汰策略", "type": "select", "default": "allkeys-lru",
+          "options": [
+            { "value": "allkeys-lru", "label": "allkeys-lru（纯缓存推荐）" },
+            { "value": "volatile-lru", "label": "volatile-lru（只淘汰带过期时间的 Key）" },
+            { "value": "allkeys-lfu", "label": "allkeys-lfu（按访问频率）" },
+            { "value": "volatile-ttl", "label": "volatile-ttl（优先淘汰快过期的）" },
+            { "value": "noeviction", "label": "noeviction（不淘汰，写满报错）" }
+          ]
+        },
+        { "id": "persist", "label": "写回配置文件（CONFIG REWRITE）", "type": "bool", "default": true }
+      ]
+    },
+    {
+      "id": "set_credentials", "label": "配置连接", "kind": "action", "risk": "change", "privilege": "root",
+      "script": "scripts/set_credentials.sh", "timeout": 30, "dryRun": true,
+      "description": "保存连接地址与密码（试连接成功才保存，仅 root 可读）；默认自动从配置文件 / 容器参数读取",
+      "params": [
+        { "id": "clear", "label": "清除已保存的配置，改回自动探测", "type": "bool", "default": false },
+        { "id": "password", "label": "密码", "type": "password", "when": "!clear" },
+        { "id": "user", "label": "ACL 用户名（可选）", "type": "string", "placeholder": "留空 = default", "pattern": "^[A-Za-z0-9_.-]*$", "when": "!clear" },
+        { "id": "host", "label": "地址（可选）", "type": "string", "placeholder": "留空 = 自动；如 127.0.0.1", "pattern": "^[A-Za-z0-9_.:-]*$", "when": "!clear" },
+        { "id": "port", "label": "端口（可选）", "type": "string", "placeholder": "6379", "pattern": "^[0-9]*$", "when": "!clear" }
+      ]
+    },
+    {
+      "id": "select_target", "label": "切换实例", "kind": "action", "risk": "change", "privilege": "root",
+      "script": "scripts/select_target.sh", "timeout": 30, "hidden": true,
+      "description": "多实例时指定要管理的实例：auto / host / 容器名",
+      "params": [
+        { "id": "target", "label": "实例", "type": "string", "default": "auto", "required": true, "pattern": "^[A-Za-z0-9_.-]+$" }
+      ]
+    }
+  ]
+}

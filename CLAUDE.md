@@ -54,6 +54,8 @@ tmux 列表、监控采集、SFTP 都复用同一条 SSH 连接开新 channel，
 执行在 `OpsRunner`（长命令用 `ExecPool.lease` 拿连接后**锁外**开 channel，不堵 tmux 探测）。
 **插件规范的唯一事实来源是 `assets/ops/dev-prompt.md`（一键开发提示词）**，改字段必须同步改它，测试会校验。
 内置插件放 `assets/ops/plugins/<id>/` 并在 `PluginRepository.BUILTIN_IDS` 登记。
+**综合巡检**（`ops/Inspection.kt` 纯逻辑 + `ui/ops/OpsInspect*`）只批量跑各插件的 `panel.refresh`，不另开执行通道；
+改动类处理一律跳回插件面板走确认流程。服务没部署时插件调 `lm_absent`，巡检归为「未部署」而不是异常。
 
 ## tmux 侧通道纪律
 

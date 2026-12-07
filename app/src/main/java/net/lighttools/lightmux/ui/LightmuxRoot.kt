@@ -63,6 +63,8 @@ import net.lighttools.lightmux.ui.settings.SettingsViewModel
 import net.lighttools.lightmux.ui.terminal.TerminalScreen
 import net.lighttools.lightmux.ui.ops.AiSettingsScreen
 import net.lighttools.lightmux.ui.ops.AiSettingsViewModel
+import net.lighttools.lightmux.ui.ops.OpsInspectScreen
+import net.lighttools.lightmux.ui.ops.OpsInspectViewModel
 import net.lighttools.lightmux.ui.ops.OpsPanelScreen
 import net.lighttools.lightmux.ui.ops.OpsPanelViewModel
 import net.lighttools.lightmux.ui.ops.OpsPluginsScreen
@@ -437,6 +439,27 @@ fun LightmuxRoot() {
                     hostName = hostName,
                     onBack = { nav.pop() },
                     onOpenPlugin = screen.hostId?.let { hostId -> { pluginId -> nav.push(Screen.OpsPanel(hostId, pluginId)) } },
+                    onInspect = screen.hostId?.let { hostId -> { nav.push(Screen.OpsInspect(hostId)) } },
+                    onOpenAiSettings = { nav.push(Screen.OpsAiSettings) },
+                )
+            }
+
+            is Screen.OpsInspect -> {
+                val vm = rememberVm("opsInspect:${screen.hostId}") {
+                    OpsInspectViewModel(
+                        hostStore = app.hostStore,
+                        plugins = app.pluginRepository,
+                        runner = app.opsRunner,
+                        aiStore = app.aiConfigStore,
+                        sessions = app.sessionManager,
+                        hostId = screen.hostId,
+                    )
+                }
+                OpsInspectScreen(
+                    vm = vm,
+                    onBack = { nav.pop() },
+                    onOpenPanel = { pluginId, pending -> nav.push(Screen.OpsPanel(screen.hostId, pluginId, pending)) },
+                    onOpenTerminal = { nav.switchToTerminal(it) },
                     onOpenAiSettings = { nav.push(Screen.OpsAiSettings) },
                 )
             }
@@ -454,6 +477,7 @@ fun LightmuxRoot() {
                         pluginId = screen.pluginId,
                     )
                 }
+                screen.pending?.let { ref -> LaunchedEffect(screen) { vm.openPending(screen, ref) } }
                 OpsPanelScreen(
                     vm = vm,
                     onBack = { nav.pop() },

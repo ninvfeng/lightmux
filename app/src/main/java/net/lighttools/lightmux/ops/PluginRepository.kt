@@ -341,6 +341,6 @@ class PluginRepository(private val context: Context) {
         private const val TAG = "PluginRepository"
         private const val SOURCE_FILE = ".lightmux-source.json"
         /** 内置插件。新增内置插件：放到 assets/ops/plugins/<id>/，再在这里登记。 */
-        val BUILTIN_IDS = listOf("docker", "nginx", "syshealth")
+        val BUILTIN_IDS = listOf("syshealth", "docker", "nginx", "mysql", "redis")
     }
 }

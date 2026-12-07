@@ -4,6 +4,7 @@
 lm_kv os "$LM_OS_NAME · $LM_ARCH"
 
 if ! lm_has docker; then
+  lm_absent "未安装 Docker"
   lm_kv version "未安装"; lm_kv installed_status fail
   lm_kv daemon "-"; lm_kv containers_running 0; lm_kv containers_total 0; lm_kv images "-"
   lm_kv data_root "-"; lm_kv disk_used "-"; lm_kv mirrors "-"

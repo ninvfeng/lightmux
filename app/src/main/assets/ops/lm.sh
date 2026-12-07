@@ -46,6 +46,10 @@ lm_check() {
 # 键值数据，面板 stats/text 用 ${key} 引用：lm_kv version "27.3.1"
 lm_kv() { printf '__LM_EV__:kv:{"key":"%s","value":"%s"}\n' "$(lm__js "$1")" "$(lm__js "$2")"; }
 
+# 本机没有部署这个服务（未安装、也没找到容器）：综合巡检把它归为「未部署」，不算异常。
+#   lm_absent "未检测到 MySQL（宿主机与 Docker 容器均无）"
+lm_absent() { lm_kv lm_absent "${1:-未部署}"; }
+
 # 表格行，面板 table 的 source 对应表名：lm_row containers name=web image=nginx status="Up 3h" state=ok
 lm_row() { __lm_t=$1; shift; printf '__LM_EV__:row:{"table":"%s","cells":{%s}}\n' "$(lm__js "$__lm_t")" "$(lm__kvjson "$@")"; }
 

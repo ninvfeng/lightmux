@@ -25,6 +25,7 @@ import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.FactCheck
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.FolderZip
 import androidx.compose.material.icons.filled.History
@@ -127,6 +128,7 @@ fun OpsPluginsScreen(
     hostName: String?,
     onBack: () -> Unit,
     onOpenPlugin: ((pluginId: String) -> Unit)?,
+    onInspect: (() -> Unit)?,
     onOpenAiSettings: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -162,6 +164,13 @@ fun OpsPluginsScreen(
     ) { padding ->
         LazyColumn(Modifier.fillMaxSize().padding(padding)) {
             item { if (vm.busy) LinearProgressIndicator(Modifier.fillMaxWidth()) }
+            // 从主机进来才有巡检入口：巡检要对着一台具体的机器跑
+            if (onInspect != null) {
+                item {
+                    ToolRow(Icons.Default.FactCheck, stringResource(R.string.ops_inspect_entry), stringResource(R.string.ops_inspect_entry_desc), onInspect)
+                    HorizontalDivider()
+                }
+            }
             items(installed, key = { it.plugin.id }) { p ->
                 PluginRow(
                     p = p,

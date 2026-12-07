@@ -3,6 +3,7 @@ package net.lighttools.lightmux.ui.ops
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.Job
@@ -170,6 +171,21 @@ class OpsPanelViewModel(
         val needsForm = ParamForm.validate(action.params, values).isNotEmpty() ||
             (preset.isEmpty() && ParamForm.visible(action.params, values).isNotEmpty())
         if (needsForm) form = FormRequest(action, values, origin) else proceed(action, values, origin)
+    }
+
+    private var consumedPending: Any? = null
+
+    /**
+     * 从综合巡检跳进来时自动打开指定动作。[token] 用来去重：返回到这一页时页面会重新组合，
+     * 同一次跳转只能弹一次，不然每次回来都冒一个确认框。
+     */
+    fun openPending(token: Any, ref: ActionRef) {
+        if (consumedPending === token) return
+        consumedPending = token
+        viewModelScope.launch {
+            snapshotFlow { plugin }.first { it != null }
+            open(ref, origin = "inspect")
+        }
     }
 
     fun updateForm(values: Map<String, String>) {

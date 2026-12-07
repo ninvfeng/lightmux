@@ -1,0 +1,194 @@
+{
+  "schema": 1,
+  "id": "mysql",
+  "name": "MySQL / MariaDB",
+  "version": "1.0.0",
+  "icon": "🐬",
+  "author": "lightmux 官方示例",
+  "description": "自动识别宿主机 systemd 与 Docker 容器部署，查看连接数、慢查询、主从复制、缓冲池与磁盘，支持安全重启、配置检查、长查询处理与只读安全巡检",
+  "shell": "sh",
+  "panel": {
+    "refresh": "status",
+    "sections": [
+      {
+        "type": "stats",
+        "title": "概况",
+        "items": [
+          { "label": "版本", "value": "${version}", "status": "${state_status}" },
+          { "label": "部署形态", "value": "${mode}", "status": "${mode_status}" },
+          { "label": "连接数", "value": "${conn}", "status": "${conn_status}" },
+          { "label": "慢查询", "value": "${slow}", "status": "${slow_status}" },
+          { "label": "主从复制", "value": "${repl}", "status": "${repl_status}" },
+          { "label": "缓冲池", "value": "${bp}", "status": "${bp_status}" },
+          { "label": "磁盘", "value": "${disk}", "status": "${disk_status}" },
+          { "label": "已运行", "value": "${uptime}" }
+        ]
+      },
+      { "type": "checks", "title": "健康检查" },
+      {
+        "type": "table",
+        "title": "长时间运行的 SQL（≥10 秒）",
+        "source": "long_queries",
+        "columns": [
+          { "key": "sql", "label": "SQL" },
+          { "key": "time", "label": "时长" },
+          { "key": "user", "label": "用户@库" },
+          { "key": "state_text", "label": "状态" }
+        ],
+        "status": "state",
+        "actions": [
+          { "action": "kill_query", "label": "终止", "params": { "id": "${row.id}" } }
+        ],
+        "empty": "没有长时间运行的 SQL"
+      },
+      {
+        "type": "actions",
+        "title": "巡检与排查",
+        "items": [ "security_audit", "config_check", "processlist", "slow_queries", "replication", "binlog_status", "logs" ]
+      },
+      {
+        "type": "actions",
+        "title": "运维操作",
+        "items": [ "restart", "enable_slow_log", "purge_binlogs", "set_credentials" ]
+      },
+      {
+        "type": "table",
+        "title": "检测到的实例",
+        "source": "instances",
+        "columns": [
+          { "key": "name", "label": "实例" },
+          { "key": "kind", "label": "类型" },
+          { "key": "state_text", "label": "状态" },
+          { "key": "current", "label": "" }
+        ],
+        "status": "state",
+        "actions": [
+          { "action": "select_target", "label": "管理此实例", "params": { "target": "${row.target}" } }
+        ],
+        "empty": "未检测到实例"
+      },
+      { "type": "text", "title": "环境", "text": "${os} · 数据目录 ${datadir} · 错误日志 ${log_error}" }
+    ]
+  },
+  "ai": {
+    "context": "collect",
+    "hint": "部署形态可能是宿主机 systemd 或 Docker 容器，插件已自动识别。常见故障与处理：1) Too many connections：先 processlist 看连接来源，多为应用连接泄漏或连接池过大，临时可终止长查询（kill_query），根治需改应用或调大 max_connections；2) 服务起不来：先 logs 看 [ERROR]，常见原因是配置写错（config_check 校验）、磁盘满、InnoDB 崩溃恢复、端口被占用，修好后再 start；3) 慢查询多：slow_queries 看耗时排行，建议加索引或改写 SQL；慢日志关闭时可 enable_slow_log；4) 主从复制中断：replication 看 Last_SQL_Error / Last_IO_Error，主键冲突需人工确认数据后再跳过，不要盲目 sql_slave_skip_counter；5) 磁盘满：binlog_status 看占用，确认从库已同步后可 purge_binlogs；6) 无法登录查询指标：用 set_credentials 配置有 PROCESS、REPLICATION CLIENT 权限的账号；7) 重启（restart）会中断全部业务连接，属于高危操作，只在必要时使用，大库重启后崩溃恢复可能需要数分钟。"
+  },
+  "actions": [
+    {
+      "id": "status", "label": "刷新状态", "kind": "check", "privilege": "root",
+      "script": "scripts/status.sh", "timeout": 45, "hidden": true,
+      "description": "识别部署形态，采集版本、连接数、慢查询、复制、缓冲池命中率、磁盘、长查询与错误日志"
+    },
+    {
+      "id": "collect", "label": "采集诊断信息", "kind": "check", "privilege": "root",
+      "script": "scripts/collect.sh", "timeout": 60, "hidden": true,
+      "description": "采集服务 / 容器状态、日志、关键状态变量、复制状态、活跃会话与事务、磁盘"
+    },
+    {
+      "id": "security_audit", "label": "安全巡检", "kind": "check", "privilege": "root",
+      "script": "scripts/security_audit.sh", "timeout": 45,
+      "description": "只读检查匿名 / 空密码账号、root 远程登录、高权限通配账号、端口暴露、危险参数与版本生命周期"
+    },
+    {
+      "id": "config_check", "label": "配置检查", "kind": "check", "privilege": "root",
+      "script": "scripts/config_check.sh", "timeout": 45,
+      "description": "校验配置文件语法，列出关键参数并提示不合理配置"
+    },
+    {
+      "id": "processlist", "label": "会话与事务", "kind": "check", "privilege": "root",
+      "script": "scripts/processlist.sh", "timeout": 30,
+      "description": "活跃会话、按来源统计连接数、运行中的事务"
+    },
+    {
+      "id": "slow_queries", "label": "慢 SQL 分析", "kind": "check", "privilege": "root",
+      "script": "scripts/slow_queries.sh", "timeout": 45,
+      "description": "按总耗时排行的 SQL（performance_schema）与慢日志最近记录",
+      "params": [
+        { "id": "top", "label": "显示条数", "type": "number", "default": 15, "pattern": "^[0-9]+$" }
+      ]
+    },
+    {
+      "id": "replication", "label": "复制详情", "kind": "check", "privilege": "root",
+      "script": "scripts/replication.sh", "timeout": 30,
+      "description": "从库复制状态、本机 binlog 位点与已连接的从库"
+    },
+    {
+      "id": "binlog_status", "label": "binlog 占用", "kind": "check", "privilege": "root",
+      "script": "scripts/binlog_status.sh", "timeout": 30,
+      "description": "binlog 文件列表、总占用与保留策略"
+    },
+    {
+      "id": "logs", "label": "错误日志", "kind": "check", "privilege": "root",
+      "script": "scripts/logs.sh", "timeout": 30,
+      "description": "查看错误日志（容器为 docker logs），支持关键字过滤",
+      "params": [
+        { "id": "lines", "label": "行数", "type": "number", "default": 200, "pattern": "^[0-9]+$" },
+        { "id": "keyword", "label": "关键字过滤（可选）", "type": "string", "placeholder": "如 ERROR / InnoDB / Aborted" }
+      ]
+    },
+    {
+      "id": "restart", "label": "安全重启", "kind": "action", "risk": "danger", "privilege": "root",
+      "script": "scripts/restart.sh", "timeout": 300, "dryRun": true,
+      "description": "先校验配置与磁盘空间，通过后重启服务 / 容器，并等待可以登录",
+      "confirm": "重启会断开全部业务连接，未提交的事务会回滚；大库重启后崩溃恢复可能需要数分钟。配置校验不通过时不会重启。"
+    },
+    {
+      "id": "start", "label": "启动服务", "kind": "action", "risk": "change", "privilege": "root",
+      "script": "scripts/start.sh", "timeout": 180, "hidden": true, "dryRun": true,
+      "description": "校验配置后启动 MySQL（systemd 服务或 Docker 容器），并等待可以登录"
+    },
+    {
+      "id": "enable", "label": "设为开机自启", "kind": "action", "risk": "change", "privilege": "root",
+      "script": "scripts/enable.sh", "timeout": 30, "hidden": true,
+      "description": "启用 systemd 开机自启（仅宿主机部署）"
+    },
+    {
+      "id": "enable_slow_log", "label": "开启慢日志", "kind": "action", "risk": "change", "privilege": "root",
+      "script": "scripts/enable_slow_log.sh", "timeout": 30, "dryRun": true,
+      "description": "开启慢查询日志并设置阈值；MySQL 8 用 SET PERSIST 持久化",
+      "params": [
+        { "id": "long_query_time", "label": "慢查询阈值（秒）", "type": "string", "default": "1", "required": true, "pattern": "^[0-9]+(\\.[0-9]+)?$" }
+      ]
+    },
+    {
+      "id": "kill_query", "label": "终止查询", "kind": "action", "risk": "change", "privilege": "root",
+      "script": "scripts/kill_query.sh", "timeout": 30, "hidden": true,
+      "description": "KILL QUERY 终止指定会话当前正在执行的语句（不断开连接）",
+      "confirm": "正在执行的语句会被中止并回滚，业务侧会收到查询中断错误。",
+      "params": [
+        { "id": "id", "label": "会话 ID", "type": "number", "required": true, "pattern": "^[0-9]+$" }
+      ]
+    },
+    {
+      "id": "purge_binlogs", "label": "清理 binlog", "kind": "action", "risk": "danger", "privilege": "root",
+      "script": "scripts/purge_binlogs.sh", "timeout": 180, "dryRun": true,
+      "description": "删除 N 天前的 binlog 释放磁盘；有从库时需确认已同步",
+      "confirm": "被删除的 binlog 无法恢复：从库若还没拉取会导致复制中断，基于 binlog 的增量恢复也会缺失这段时间。",
+      "params": [
+        { "id": "days", "label": "保留最近天数", "type": "number", "default": 7, "required": true, "pattern": "^[0-9]+$" },
+        { "id": "force", "label": "已确认所有从库同步（有从库时必须勾选）", "type": "bool", "default": false }
+      ]
+    },
+    {
+      "id": "set_credentials", "label": "配置登录账号", "kind": "action", "risk": "change", "privilege": "root",
+      "script": "scripts/set_credentials.sh", "timeout": 30, "dryRun": true,
+      "description": "保存用于采集指标的账号（试登录成功才保存，仅 root 可读）；默认自动使用容器 root 密码或本机 socket 免密",
+      "params": [
+        { "id": "clear", "label": "清除已保存的账号，改回自动探测", "type": "bool", "default": false },
+        { "id": "user", "label": "用户名", "type": "string", "default": "root", "when": "!clear" },
+        { "id": "password", "label": "密码", "type": "password", "when": "!clear" },
+        { "id": "host", "label": "主机（可选）", "type": "string", "placeholder": "留空 = 本机 socket；如 127.0.0.1", "pattern": "^[A-Za-z0-9_.:-]*$", "when": "!clear" },
+        { "id": "port", "label": "端口（可选）", "type": "string", "placeholder": "3306", "pattern": "^[0-9]*$", "when": "!clear" }
+      ]
+    },
+    {
+      "id": "select_target", "label": "切换实例", "kind": "action", "risk": "change", "privilege": "root",
+      "script": "scripts/select_target.sh", "timeout": 30, "hidden": true,
+      "description": "多实例时指定要管理的实例：auto / host / 容器名",
+      "params": [
+        { "id": "target", "label": "实例", "type": "string", "default": "auto", "required": true, "pattern": "^[A-Za-z0-9_.-]+$" }
+      ]
+    }
+  ]
+}

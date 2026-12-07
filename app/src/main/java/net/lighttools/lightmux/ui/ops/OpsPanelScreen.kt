@@ -371,7 +371,7 @@ private fun ConfirmDialog(c: ConfirmRequest, hostName: String, onRun: (dryRun: B
 }
 
 @Composable
-private fun SudoDialog(wrong: Boolean, busy: Boolean, onSubmit: (String) -> Unit, onDismiss: () -> Unit) {
+internal fun SudoDialog(wrong: Boolean, busy: Boolean, onSubmit: (String) -> Unit, onDismiss: () -> Unit) {
     var pw by remember { mutableStateOf("") }
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -399,7 +399,7 @@ private fun SudoDialog(wrong: Boolean, busy: Boolean, onSubmit: (String) -> Unit
 }
 
 @Composable
-private fun CommandDialog(c: CommandRequest, hostName: String, onRun: () -> Unit, onDismiss: () -> Unit) {
+internal fun CommandDialog(c: CommandRequest, hostName: String, onRun: () -> Unit, onDismiss: () -> Unit) {
     val danger = c.risk == Risk.Danger
     var typed by remember(c) { mutableStateOf("") }
     AlertDialog(

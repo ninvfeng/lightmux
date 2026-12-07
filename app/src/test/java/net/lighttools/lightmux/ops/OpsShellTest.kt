@@ -211,7 +211,7 @@ class BuiltinAndPromptTest {
 
     @Test
     fun `内置插件全部通过校验且支持单文件导出往返`() {
-        assertTrue(PluginRepository.BUILTIN_IDS.containsAll(listOf("docker", "nginx", "syshealth")))
+        assertTrue(PluginRepository.BUILTIN_IDS.containsAll(listOf("docker", "nginx", "syshealth", "mysql", "redis")))
         PluginRepository.BUILTIN_IDS.forEach { id ->
             val p = OpsTestSupport.builtin(id)
             val raw = OpsTestSupport.readDir(File(OpsTestSupport.assets, "ops/plugins/$id")).toMutableMap()
@@ -226,8 +226,8 @@ class BuiltinAndPromptTest {
 
     @Test
     fun `全部内置插件：脚本里引用的修复动作都存在，参数都声明过`() {
-        // lm_check <status> <id> "<title>" "<detail>" <fix> "<label>" [k=v...]
-        val fix = Regex("""lm_check\s+\S+\s+\S+\s+"[^"]*"\s+"[^"]*"\s+([a-z_]+)\s+"[^"]*"((?:\s+[a-z_]+=\S+)*)""")
+        // lm_check <status> <id> "<title>" "<detail>" <fix> "<label>" [k=v...]（参数只在同一行内找，别把下一行的赋值当成参数）
+        val fix = Regex("""lm_check\s+\S+\s+\S+\s+"[^"]*"\s+"[^"]*"\s+([a-z_]+)\s+"[^"]*"((?:[ \t]+[a-z_]+=\S+)*)""")
         PluginRepository.BUILTIN_IDS.forEach { id ->
             val p = OpsTestSupport.builtin(id)
             var found = 0
@@ -260,7 +260,7 @@ class BuiltinAndPromptTest {
     }
 
     @Test
-    fun `syshealth 与 nginx 状态脚本在真实 sh 下可执行并输出结构化事件`() {
+    fun `内置插件状态脚本在真实 sh 下可执行并输出结构化事件`() {
         assumeTrue(File("/bin/sh").canExecute())
         val home = Files.createTempDirectory("lmops-builtin").toFile()
         fun runStatus(id: String): RunReport {
@@ -296,6 +296,52 @@ class BuiltinAndPromptTest {
         val ngReport = runStatus("nginx")
         assertTrue(ngReport.kv.containsKey("version"))
         assertTrue(ngReport.checks.isNotEmpty())
+
+        // MySQL / Redis：本机没装时必须走 lm_absent（巡检归为未部署），装了则要采到版本与部署形态
+        listOf("mysql", "redis").forEach { id ->
+            val r = runStatus(id)
+            assertTrue("$id 缺少部署形态", r.kv.containsKey("mode"))
+            assertTrue("$id 既没声明未部署，也没采到版本：${r.kv}", r.kv.containsKey(Inspection.ABSENT_KEY) || r.kv.containsKey("version"))
+            assertTrue(r.checks.isNotEmpty())
+            val outcome = Inspection.outcomeOf(r, 0, null)
+            assertTrue("$id 结论 $outcome", outcome != Inspection.Outcome.RunError)
+        }
+    }
+
+    @Test
+    fun `lm_absent 输出未部署标记，内置插件的未安装分支都调用了它`() {
+        assumeTrue(File("/bin/sh").canExecute())
+        val proc = ProcessBuilder("/bin/sh", "-c", OpsTestSupport.lmLib + "\nlm_absent \"未检测到 X\"\nlm_absent\n").redirectErrorStream(true).start()
+        val out = String(proc.inputStream.readBytes(), Charsets.UTF_8)
+        assertEquals(0, proc.waitFor())
+        val r = RunReport().plusLines(out.lines())
+        assertEquals("未部署", r.kv[Inspection.ABSENT_KEY])
+        assertTrue(out.contains("未检测到 X"))
+        listOf("docker", "nginx", "mysql", "redis").forEach { id ->
+            assertTrue("$id 的 status 没有调用 lm_absent", OpsTestSupport.builtin(id).files.getValue("scripts/status.sh").contains("lm_absent "))
+        }
+    }
+
+    @Test
+    fun `MySQL 与 Redis 插件：自动识别两种部署形态，高危操作标 danger`() {
+        listOf("mysql", "redis").forEach { id ->
+            val p = OpsTestSupport.builtin(id)
+            val common = p.files.getValue("scripts/common.sh")
+            assertTrue("$id 应支持 Docker 容器", common.contains("docker exec"))
+            assertTrue("$id 应支持 systemd", common.contains("systemctl"))
+            assertEquals(Risk.Danger, p.action("restart")!!.risk)
+            assertTrue(p.action("restart")!!.dryRun)
+            assertTrue(p.action("restart")!!.confirm.isNotBlank())
+            listOf("status", "collect", "security_audit", "config_check", "logs").forEach { a ->
+                val action = p.action(a)
+                assertNotNull("$id 缺少 $a", action)
+                assertEquals("$id/$a 必须只读", Risk.Read, action!!.risk)
+            }
+            assertEquals(ParamType.Password, p.action("set_credentials")!!.params.first { it.id == "password" }.type)
+            assertNotNull(p.ai.context)
+            // 密码绝不能出现在命令行参数上
+            assertFalse("$id 不应用 -p 传密码", Regex("""(mysql|redis-cli)[^\n]*\s-(p|a)\s*"\$""").containsMatchIn(p.files.values.joinToString("\n")))
+        }
     }
 
     @Test
