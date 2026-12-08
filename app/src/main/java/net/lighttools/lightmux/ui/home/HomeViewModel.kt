@@ -8,9 +8,11 @@ import androidx.compose.runtime.setValue
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
@@ -154,6 +156,9 @@ class HomeViewModel(
     /** 列表滚动位置。跟着 ViewModel 走才能在返回主页时停在原处。 */
     val listState = LazyListState()
 
+    /** 每个 `(hostId, sessionName)` 在途的切窗口协程：连点不同窗口时取消前一次，避免乱序回跳。 */
+    private val selectWindowJobs = mutableMapOf<String, Job>()
+
     init {
         // 冷启动只读缓存，**不发起任何网络请求**（PRD §4.3）：为渲染主页去拨所有主机
         // 是耗电、慢、还容易触发对端 fail2ban 的灾难。
@@ -228,24 +233,26 @@ class HomeViewModel(
         update(host.id) { it.copy(loading = true, error = null) }
         viewModelScope.launch {
             val outcome = runCatching { tmux.probe(host) }
-            update(host.id) { previous ->
-                outcome.fold(
-                    onSuccess = { result ->
-                        when (result) {
-                            // 解析失败不覆盖上一次的好数据：宁可显示一份带「读取失败」的旧快照，
-                            // 也不能让树塌成空的——那等于告诉用户「你的会话没了」。
-                            is ProbeResult.Malformed ->
-                                previous.copy(loading = false, error = result.reason)
+            outcome.fold(
+                onSuccess = { result -> applyProbeResult(host.id, result) },
+                onFailure = { error ->
+                    update(host.id) { previous -> previous.copy(loading = false, error = error.shortMessage()) }
+                },
+            )
+        }
+    }
 
-                            else -> HostTmuxState(
-                                probe = result,
-                                probedAt = System.currentTimeMillis(),
-                            )
-                        }
-                    },
-                    onFailure = { error ->
-                        previous.copy(loading = false, error = error.shortMessage())
-                    },
+    private fun applyProbeResult(hostId: String, result: ProbeResult) {
+        update(hostId) { previous ->
+            when (result) {
+                // 解析失败不覆盖上一次的好数据：宁可显示一份带「读取失败」的旧快照，
+                // 也不能让树塌成空的——那等于告诉用户「你的会话没了」。
+                is ProbeResult.Malformed ->
+                    previous.copy(loading = false, error = result.reason)
+
+                else -> HostTmuxState(
+                    probe = result,
+                    probedAt = System.currentTimeMillis(),
                 )
             }
         }
@@ -276,11 +283,37 @@ class HomeViewModel(
      */
     fun openWindow(host: Host, name: String, window: TmuxWindow): String {
         liveAttachment(host.id, name)?.let { handle ->
-            viewModelScope.launch {
-                runCatching { tmux.selectWindow(host, name, window.id, serverIdOf(host.id)) }
-                    // 拦下了就重探：用户马上会回到主页，那时该看到的是这个 server 的真实窗口
-                    .onSuccess { staleNotice = it.stale; if (it.stale) probe(host) }
-                    .onFailure { actionError = it.shortMessage() }
+            val key = sessionKey(host.id, name)
+            selectWindowJobs[key]?.cancel()
+            selectWindowJobs[key] = viewModelScope.launch {
+                // 会话还在建连或重连退避时，先等它真正连上再发侧通道切窗口，
+                // 避免 select-window 抢在初始 attachWindowCommand 之前落地，随后被旧窗口覆盖回跳。
+                val ready = handle.state.first {
+                    it == SessionState.Connected || it == SessionState.Disconnected
+                }
+                if (ready != SessionState.Connected) return@launch
+
+                val previousServerId = serverIdOf(host.id)
+                runCatching { tmux.selectWindow(host, name, window.id, previousServerId) }
+                    .fold(
+                        onSuccess = { result ->
+                            when {
+                                result.ok -> {
+                                    staleNotice = false
+                                    actionError = null
+                                    markWindowActive(host.id, name, window.id)
+                                }
+
+                                result.stale -> retrySelectWindowAfterProbe(host, name, window, previousServerId)
+
+                                else -> {
+                                    staleNotice = false
+                                    actionError = result.output.ifBlank { "exit ${result.code}" }
+                                }
+                            }
+                        },
+                        onFailure = { actionError = it.shortMessage() },
+                    )
             }
             return handle.id
         }
@@ -289,6 +322,59 @@ class HomeViewModel(
             tmuxSession = name,
             loginCommand = Tmux.attachWindowCommand(name, window.id, serverIdOf(host.id)),
         ).id
+    }
+
+    /**
+     * 切窗口命中 [ActionResult.STALE]（典型是冷启动拿着旧缓存里的 serverId 进会话，
+     * 或 tmux server 重启过）：立即重探一次，若目标窗口仍能唯一对应就自动补切，
+     * 不让用户回到终端里继续盯着旧窗口。
+     */
+    private suspend fun retrySelectWindowAfterProbe(
+        host: Host,
+        sessionName: String,
+        window: TmuxWindow,
+        previousServerId: String?,
+    ) {
+        val fresh = runCatching { tmux.probe(host) }.getOrElse { error ->
+            actionError = error.shortMessage()
+            return
+        }
+        applyProbeResult(host.id, fresh)
+        val resolved = Tmux.resolveStaleWindow(fresh, sessionName, window, previousServerId)
+        if (resolved == null) {
+            staleNotice = true
+            return
+        }
+        val (freshServerId, freshWindowId) = resolved
+        runCatching { tmux.selectWindow(host, sessionName, freshWindowId, freshServerId) }
+            .fold(
+                onSuccess = { retry ->
+                    when {
+                        retry.ok -> {
+                            staleNotice = false
+                            actionError = null
+                            markWindowActive(host.id, sessionName, freshWindowId)
+                        }
+
+                        retry.stale -> {
+                            staleNotice = true
+                            probe(host)
+                        }
+
+                        else -> {
+                            staleNotice = false
+                            actionError = retry.output.ifBlank { "exit ${retry.code}" }
+                        }
+                    }
+                },
+                onFailure = { actionError = it.shortMessage() },
+            )
+    }
+
+    private fun markWindowActive(hostId: String, sessionName: String, windowId: String) {
+        update(hostId) { previous ->
+            previous.copy(probe = Tmux.markActiveWindow(previous.probe, sessionName, windowId))
+        }
     }
 
     /**
@@ -416,6 +502,15 @@ class HomeViewModel(
 
     fun deleteHost(hostId: String) {
         // 先把这台主机上的会话与转发关掉：连接对象里还揣着已删主机的凭据，留着既没用也不该留。
+        val prefix = "$hostId\u0000"
+        selectWindowJobs.entries.removeAll { (key, job) ->
+            if (key.startsWith(prefix)) {
+                job.cancel()
+                true
+            } else {
+                false
+            }
+        }
         sessions.forHost(hostId).forEach { sessions.close(it.id) }
         forwards.stopForHost(hostId)
         expandedHosts = expandedHosts - hostId

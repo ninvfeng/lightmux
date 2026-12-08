@@ -231,7 +231,13 @@ object Tmux {
     ): String {
         val prefix = guard?.let { "$it && " }.orEmpty()
         val mirror = "$prefix${hasOtherClient(name)} && ${mirrorAttach(name, mirrorExtra)}"
-        val direct = "$prefix${directAttach(name, directExtra)}"
+        // POSIX sh 里 && 与 || 同优先级左结合：带 guard 时若不把直连分支括起来，
+        // 镜像 attach 正常 detach 返回 0 后，|| guard 被跳过、&& directAttach 仍会被执行。
+        val direct = if (guard != null) {
+            "($prefix${directAttach(name, directExtra)})"
+        } else {
+            directAttach(name, directExtra)
+        }
         return "$mirror || $direct || tmux -u new-session -A -s ${quote(name)}"
     }
 
@@ -254,12 +260,19 @@ object Tmux {
      * 走镜像会话时切窗口挪进 tmux 命令列表里：切的是**镜像自己的**当前窗口，
      * 电脑上那块屏不会跟着一起跳走——那正是镜像会话要解决的另一半问题。
      */
+    /**
+     * 指定会话里的窗口目标。带 `=会话名:` 前缀可避免成组会话下裸 `@id` 切到同组别的会话上；
+     * 会话名含 `:` 时 tmux 会从第一个 `:` 切开导致解析失败，只能退回裸 `@id`。
+     */
+    private fun windowTarget(session: String, windowId: String): String =
+        if (':' !in session) "=$session:$windowId" else windowId
+
     fun attachWindowCommand(name: String, windowId: String, serverId: String?): String {
         if (serverId == null) return attachCommand(name)
         return attachChain(
             name = name,
             mirrorExtra = listOf("select-window -t ${quote(windowId)}"),
-            directExtra = listOf("select-window -t ${quote(windowId)}"),
+            directExtra = listOf("select-window -t ${quote(windowTarget(name, windowId))}"),
             guard = requireServer(serverId),
         )
     }
@@ -281,11 +294,21 @@ object Tmux {
     /**
      * 已 attach 的会话切窗口。**`serverId` 为 null 返回 null**：调用方该先刷新列表，
      * 而不是拿一个可能属于上一个 server 的 `@id` 碰运气。
+     *
+     * 优先打在镜像会话上，镜像不存在时再打 `=原会话:@id`，最后才退回裸 `@id`：
+     * 成组会话（用户自己 `new-session -t` 建的组）下裸 `@id` 会落到最近活动的那个会话，
+     * 导致当前会话的窗口纹丝不动。
      */
     fun selectWindowCommand(session: String, windowId: String, serverId: String?): String? = serverId?.let {
+        val fallback = if (':' !in session) {
+            "tmux -u select-window -t ${quote("=$session:$windowId")} 2>/dev/null || " +
+                "tmux -u select-window -t ${quote(windowId)}"
+        } else {
+            "tmux -u select-window -t ${quote(windowId)}"
+        }
         val select = preferMirror(
             mirrorCommand = "tmux -u select-window -t ${quote("=${mirrorName(session)}:$windowId")}",
-            fallback = "tmux -u select-window -t ${quote(windowId)}",
+            fallback = fallback,
         )
         "${requireServer(it)} || exit ${ActionResult.STALE}; $select"
     }
@@ -430,6 +453,10 @@ object Tmux {
         }
         if (sessions.isEmpty()) return ProbeResult.NoSessions
         val visible = hideMirrors(sessions)
+        val visibleNames = visible.mapTo(mutableSetOf()) { it.name }
+        val hiddenMirrors = sessions.mapNotNullTo(mutableSetOf()) {
+            it.name.takeIf { name -> name !in visibleNames }
+        }
 
         val windows = mutableMapOf<String, MutableList<TmuxWindow>>()
         for (line in lines.subList(windowsIndex + 1, endIndex)) {
@@ -443,7 +470,15 @@ object Tmux {
 
         return ProbeResult.Sessions(
             sessions = visible.map { session ->
-                session.copy(windows = windows[session.name].orEmpty().sortedBy { it.index })
+                // 手机连在镜像会话上时，原会话的 active 窗口反映的是桌面端停在哪；
+                // 优先取镜像那份窗口列表（同组共享全部窗口，只有 active 各自独立），高亮才对得上手机画面。
+                val mirror = mirrorName(session.name)
+                val sessionWindows = if (mirror in hiddenMirrors && !windows[mirror].isNullOrEmpty()) {
+                    windows[mirror].orEmpty()
+                } else {
+                    windows[session.name].orEmpty()
+                }
+                session.copy(windows = sessionWindows.sortedBy { it.index })
             },
             serverId = parseServerId(lines, tmuxIndex, sessionsIndex),
         )
@@ -578,6 +613,50 @@ object Tmux {
             ?: return ActionResult(ActionResult.NO_EXIT_CODE, stdout.trim())
         val output = lines.subList(index + 1, lines.size).joinToString("\n").trim()
         return ActionResult(code, output)
+    }
+
+    /**
+     * 侧通道切窗口成功后本地立即翻正 active 高亮：
+     * 快速切换抽屉有 15 秒探测节流，不等下一次探测就把当前窗口标亮，避免抽屉里还亮着旧窗口。
+     */
+    fun markActiveWindow(probe: ProbeResult?, session: String, windowId: String): ProbeResult? {
+        val current = probe as? ProbeResult.Sessions ?: return probe
+        return current.copy(
+            sessions = current.sessions.map { s ->
+                if (s.name != session || s.windows.none { it.id == windowId }) s
+                else s.copy(windows = s.windows.map { w -> w.copy(active = w.id == windowId) })
+            },
+        )
+    }
+
+    /**
+     * 切窗口被服务端判 [ActionResult.STALE] 后，拿着刚重探回来的新列表重新定位目标窗口。
+     *
+     * - 旧缓存缺少 serverId（`previousServerId == null`）时优先按原 `@id` 匹配，再退回 `(index, name)`；
+     * - server 重启换了 pid（`previousServerId != null`）时绝不盲信旧 `@id`，只认同会话里 `(index, name)` 吻合的窗口。
+     *
+     * @return `freshServerId to freshWindowId`，找不到吻合窗口返回 null（由上层提示列表已刷新）
+     */
+    fun resolveStaleWindow(
+        fresh: ProbeResult,
+        session: String,
+        previousWindow: TmuxWindow,
+        previousServerId: String?,
+    ): Pair<String, String>? {
+        val sessions = fresh as? ProbeResult.Sessions ?: return null
+        val serverId = sessions.serverId ?: return null
+        val targetSession = sessions.sessions.firstOrNull { it.name == session } ?: return null
+        val matched = if (previousServerId == null) {
+            targetSession.windows.firstOrNull { it.id == previousWindow.id }
+                ?: targetSession.windows.firstOrNull {
+                    it.index == previousWindow.index && it.name == previousWindow.name
+                }
+        } else {
+            targetSession.windows.firstOrNull {
+                it.index == previousWindow.index && it.name == previousWindow.name
+            }
+        } ?: return null
+        return serverId to matched.id
     }
 
     private fun List<String>.indexOfFrom(from: Int, marker: String): Int {

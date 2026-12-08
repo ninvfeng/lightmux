@@ -165,12 +165,35 @@ class TmuxTest {
     @Test
     fun `窗口切换用 @id 而不是会话名冒号索引`() {
         val select = Tmux.selectWindowCommand("main", "@7", SERVER_PID)!!
+        assertTrue(select.contains("tmux -u select-window -t '=main (lightmux):@7' 2>/dev/null ||"))
+        assertTrue(select.contains("tmux -u select-window -t '=main:@7' 2>/dev/null ||"))
         assertTrue(select.endsWith("tmux -u select-window -t '@7'"))
         val cmd = Tmux.attachWindowCommand("main", "@7", SERVER_PID)
-        assertTrue(cmd.contains("tmux -u select-window -t '@7'"))
+        assertTrue(cmd.contains("select-window -t '@7'"))
+        assertTrue(cmd.contains("tmux -u select-window -t '=main:@7'"))
         assertTrue(cmd.endsWith("tmux -u new-session -A -s 'main'"))
         // 缓存里的 @id 可能已经没了，切失败也要落到会话里，所以吞掉它的错误
         assertTrue(cmd.contains("2>/dev/null"))
+    }
+
+    @Test
+    fun `会话名含冒号时切窗口退回裸 @id，不拼会裂开的会话前缀`() {
+        val select = Tmux.selectWindowCommand("a:b", "@7", SERVER_PID)!!
+        assertFalse(select.contains("=a:b:@7"))
+        assertTrue(select.endsWith("tmux -u select-window -t '@7'"))
+        val attach = Tmux.attachWindowCommand("a:b", "@7", SERVER_PID)
+        assertFalse(attach.contains("=a:b:@7"))
+        assertTrue(attach.contains("tmux -u select-window -t '@7' \\; attach-session"))
+    }
+
+    @Test
+    fun `带 guard 的 attachChain 用括号包住直连分支，避免镜像 detach 后落进直连`() {
+        val cmd = Tmux.attachWindowCommand("dev", "@3", SERVER_PID)
+        val branches = cmd.split(" || ")
+        assertEquals(3, branches.size)
+        assertTrue(branches[1].startsWith("("))
+        assertTrue(branches[1].endsWith(")"))
+        assertTrue(branches[1].contains("] && tmux -u select-window -t '=dev:@3'"))
     }
 
     @Test
@@ -360,6 +383,73 @@ class TmuxTest {
         // 手机那个客户端记在镜像头上，只看自己的话原会话会显示成「没人连」
         assertTrue(session.attached)
         assertEquals(1, session.attachedClients)
+    }
+
+    @Test
+    fun `镜像会话隐藏时高亮沿用镜像的活动窗口而不是原会话的`() {
+        val result = Tmux.parseProbe(
+            probeOutput(
+                sessions = listOf("1:2:2:2:\$0:dev", "1:2:2:2:\$1:dev (lightmux)"),
+                windows = listOf(
+                    "1:1:0:@0:\$0:desktop",
+                    "0:1:1:@1:\$0:mobile",
+                    "0:1:0:@0:\$1:desktop",
+                    "1:1:1:@1:\$1:mobile",
+                ),
+            )
+        )
+        val windows = sessionsOf(result).single().windows
+        assertEquals(listOf("@0", "@1"), windows.map { it.id })
+        assertEquals(listOf(false, true), windows.map { it.active })
+    }
+
+    @Test
+    fun `markActiveWindow 只翻转目标会话里的活动窗口`() {
+        val initial = Tmux.parseProbe(
+            probeOutput(
+                sessions = listOf("1:2:\$0:dev", "0:1:\$1:ops"),
+                windows = listOf(
+                    "1:1:0:@0:\$0:shell",
+                    "0:1:1:@1:\$0:vim",
+                    "1:1:0:@2:\$1:logs",
+                ),
+            )
+        )
+        val updated = Tmux.markActiveWindow(initial, "dev", "@1") as ProbeResult.Sessions
+        val dev = updated.sessions.first { it.name == "dev" }
+        val ops = updated.sessions.first { it.name == "ops" }
+        assertEquals(listOf(false, true), dev.windows.map { it.active })
+        assertEquals(listOf(true), ops.windows.map { it.active })
+    }
+
+    @Test
+    fun `resolveStaleWindow 在 server 重启后按 index 与 name 匹配而不是盲信旧 @id`() {
+        val fresh = Tmux.parseProbe(
+            probeOutput(
+                sessions = listOf("1:2:\$0:dev"),
+                windows = listOf(
+                    "1:1:0:@10:\$0:shell",
+                    "0:1:1:@11:\$0:vim",
+                ),
+                serverLine = "99999",
+            )
+        )
+        val oldWin = net.lighttools.lightmux.tmux.TmuxWindow(
+            id = "@1",
+            index = 1,
+            name = "vim",
+            active = false,
+            panes = 1,
+        )
+        assertEquals("99999" to "@11", Tmux.resolveStaleWindow(fresh, "dev", oldWin, SERVER_PID))
+
+        // server 重启后同 index 换成了别的窗口，宁可放弃自动补切也不切错
+        val mismatched = oldWin.copy(name = "htop")
+        assertNull(Tmux.resolveStaleWindow(fresh, "dev", mismatched, SERVER_PID))
+
+        // 旧缓存没有 serverId 时允许按原 @id 匹配
+        val sameIdOldCache = oldWin.copy(id = "@11", index = 9, name = "renamed")
+        assertEquals("99999" to "@11", Tmux.resolveStaleWindow(fresh, "dev", sameIdOldCache, null))
     }
 
     @Test
