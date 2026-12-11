@@ -539,6 +539,7 @@
     <string name="ops_source_folder">Local folder</string>
     <string name="ops_source_text">Clipboard</string>
     <string name="ops_source_url">URL</string>
+    <string name="ops_source_bundle">Plugin bundle</string>
     <string name="ops_detail_actions">Actions (%1$d)</string>
     <string name="ops_delete_confirm">Delete %1$s?</string>
     <string name="ops_delete_message">The plugin is removed from this device. Nothing changes on servers.</string>
@@ -554,6 +555,16 @@
     <string name="ops_import_url_desc">Fetch a .json or .zip plugin from an intranet or HTTPS URL with one-tap reload</string>
     <string name="ops_import_url_label">Plugin URL</string>
     <string name="ops_import_url_hint">HTTPS works directly. For intranet HTTP, forward its port to http://127.0.0.1:&lt;port&gt; first.</string>
+    <string name="ops_import_bundle">Import plugin bundle</string>
+    <string name="ops_import_bundle_desc">Batch import or incrementally update a team bundle manifest (local JSON, URL, or clipboard)</string>
+    <string name="ops_import_bundle_title">Import enterprise plugin bundle</string>
+    <string name="ops_import_bundle_intro">Imports multiple plugins from a bundle manifest JSON while keeping existing custom plugins. Unchanged plugins are skipped automatically.</string>
+    <string name="ops_import_bundle_url_label">Bundle manifest URL</string>
+    <string name="ops_import_bundle_pick_file">Pick local JSON file</string>
+    <string name="ops_import_bundle_clipboard">Import from clipboard</string>
+    <string name="ops_import_bundle_ok_title">Bundle imported</string>
+    <string name="ops_import_bundle_partial_title">Bundle imported with errors</string>
+    <string name="ops_copy_summary">Copy details</string>
     <string name="ops_import_action">Import</string>
     <string name="ops_clipboard_empty">Clipboard is empty</string>
     <string name="ops_dev_section">Build your own</string>

@@ -129,9 +129,26 @@ class PluginParserTest {
 
     @Test
     fun `JSON 写坏时给出可读错误`() {
-        val r = PluginParser.parse("{\"schema\":1,")
+        val r = PluginParser.parse("{\"schema\":1,\n}")
         assertTrue(r is ParseOutcome.Invalid)
-        assertTrue((r as ParseOutcome.Invalid).issues.single().message.startsWith("JSON 格式错误"))
+        val msg = (r as ParseOutcome.Invalid).issues.single().message
+        assertTrue(msg, msg.startsWith("JSON 格式错误（第 2 行第 1 列）"))
+        assertTrue(msg, msg.contains("多余") || msg.contains("逗号"))
+    }
+
+    @Test
+    fun `常见拼写与引用错误给出修复提示`() {
+        val text = """{"schemaVersion":1,"id":"acme.bad","name":"Bad","version":"1.0.0","action":[]}"""
+        val list = issues(text)
+        assertTrue(list.any { it.path == "schema" && it.message.contains("schema") })
+        assertTrue(list.any { it.path == "actions" && it.message.contains("action") })
+
+        val missingScript = minimal(
+            actions = """[{"id":"status","kind":"check","script":"scripts/typo.sh"}]""",
+            files = mapOf("scripts/status.sh" to "exit 0\n"),
+        )
+        val scriptMsg = issues(missingScript).first { it.path == "actions[0].script" }.message
+        assertTrue(scriptMsg, scriptMsg.contains("scripts/status.sh"))
     }
 }
 
@@ -377,5 +394,111 @@ class PluginPackageTest {
         assertNull(PluginPackage.normalizeUrl("https://"))
         assertNull(PluginPackage.normalizeUrl("https://bad host/p.json"))
         assertNull(PluginPackage.normalizeUrl(""))
+    }
+
+    @Test
+    fun `提取数组格式插件集与相对远程地址解析`() {
+        val reply = "插件集如下：\n```json\n[{\"schema\":1,\"id\":\"a.b\"}]\n```\n请导入"
+        assertEquals("""[{"schema":1,"id":"a.b"}]""", PluginPackage.extractManifestJson(reply))
+        assertEquals(
+            "https://ops.acme.local/plugins/mq.zip",
+            PluginPackage.resolveBundleItemUrl("https://ops.acme.local/plugins/bundle.json", "./mq.zip"),
+        )
+        assertEquals(
+            "https://cdn.acme.local/erp.json",
+            PluginPackage.resolveBundleItemUrl("https://ops.acme.local/plugins/bundle.json", "https://cdn.acme.local/erp.json"),
+        )
+        assertNull(PluginPackage.resolveBundleItemUrl(null, "./mq.zip"))
+        assertNull(PluginPackage.resolveBundleItemUrl("https://ops.acme.local/bundle.json", "ftp://bad/a.zip"))
+    }
+}
+
+class PluginBundleTest {
+
+    @Test
+    fun `自动识别单插件与企业插件集`() {
+        assertFalse(PluginBundle.isBundleJson(minimal()))
+        assertTrue(PluginBundle.isBundleJson("""{"schema":1,"type":"bundle","plugins":[]}"""))
+        assertTrue(PluginBundle.isBundleJson("""{"plugins":[{"url":"https://a.com/p.json"}]}"""))
+        assertTrue(PluginBundle.isBundleJson("""[{"schema":1,"id":"a.one"}]"""))
+    }
+
+    @Test
+    fun `解析标准插件集（含内联与远程引用）与极简数组格式`() {
+        val bundleJson = """{
+            "schema": 1,
+            "type": "bundle",
+            "name": "ACME 运维套件",
+            "version": "2.0.0",
+            "plugins": [
+                ${minimal()},
+                {"id": "acme.mq", "name": "MQ", "version": "1.1.0", "url": "./mq.zip"}
+            ]
+        }"""
+        val r = PluginBundle.parse(bundleJson, baseUrl = "https://ops.acme.local/bundles/team.json")
+        assertTrue(r is PluginBundle.ParseResult.Ok)
+        val spec = (r as PluginBundle.ParseResult.Ok).spec
+        assertEquals("ACME 运维套件", spec.name)
+        assertEquals("2.0.0", spec.version)
+        assertEquals(2, spec.entries.size)
+        assertTrue(spec.entries[0] is PluginBundle.Entry.Inline)
+        val remote = spec.entries[1] as PluginBundle.Entry.Remote
+        assertEquals("https://ops.acme.local/bundles/mq.zip", remote.url)
+        assertEquals("acme.mq", remote.hintId)
+
+        val arr = PluginBundle.parse("[${minimal()}]")
+        assertTrue(arr is PluginBundle.ParseResult.Ok)
+        assertEquals(1, (arr as PluginBundle.ParseResult.Ok).spec.entries.size)
+    }
+
+    @Test
+    fun `插件集结构校验一次报全`() {
+        val bad = """{"schema":9,"type":"wrong","plugins":["not-obj",{"url":"ftp://bad/x.json"}]}"""
+        val r = PluginBundle.parse(bad)
+        assertTrue(r is PluginBundle.ParseResult.Invalid)
+        val paths = (r as PluginBundle.ParseResult.Invalid).issues.map { it.path }
+        assertTrue(paths.toString(), "schema" in paths)
+        assertTrue(paths.toString(), "type" in paths)
+        assertTrue(paths.toString(), "plugins[0]" in paths)
+        assertTrue(paths.toString(), "plugins[1].url" in paths)
+    }
+
+    @Test
+    fun `增量合并决策与明细报告`() {
+        val p1 = parseOk(minimal())
+        val p1Same = parseOk(minimal())
+        val p1ContentChanged = parseOk(minimal(files = mapOf("scripts/s.sh" to "lm_check ok a A2\n")))
+        val existing = PluginBundle.ExistingMeta(p1.id, p1.version, p1.fingerprint)
+
+        assertEquals(PluginBundle.MergeDecision.Add, PluginBundle.decideMerge(p1, null))
+        assertEquals(PluginBundle.MergeDecision.Skip(p1.version), PluginBundle.decideMerge(p1Same, existing))
+        assertEquals(
+            PluginBundle.MergeDecision.Update(p1.version, p1ContentChanged.version, contentChangedOnly = true),
+            PluginBundle.decideMerge(p1ContentChanged, existing),
+        )
+        val existingOldVer = existing.copy(version = "0.9.0")
+        assertEquals(
+            PluginBundle.MergeDecision.Update("0.9.0", p1.version, contentChangedOnly = false),
+            PluginBundle.decideMerge(p1, existingOldVer),
+        )
+
+        val summary = PluginBundle.ImportSummary(
+            bundleName = "ACME 套件",
+            bundleVersion = "1.0.0",
+            items = listOf(
+                PluginBundle.ItemResult("acme.a", "服务A", PluginBundle.ItemStatus.Added, "v1.0.0"),
+                PluginBundle.ItemResult("acme.b", "服务B", PluginBundle.ItemStatus.Updated, "v1.0.0 → v1.1.0"),
+                PluginBundle.ItemResult("acme.c", "服务C", PluginBundle.ItemStatus.Skipped, "已是最新 v1.0.0"),
+                PluginBundle.ItemResult("acme.d", "服务D", PluginBundle.ItemStatus.Failed, "下载失败"),
+            ),
+        )
+        assertEquals(1, summary.addedCount)
+        assertEquals(1, summary.updatedCount)
+        assertEquals(1, summary.skippedCount)
+        assertEquals(1, summary.failedCount)
+        val report = summary.formatReport()
+        assertTrue(report.contains("ACME 套件 v1.0.0"))
+        assertTrue(report.contains("新增 1 · 更新 1 · 跳过 1 · 失败 1"))
+        assertTrue(report.contains("[更新] 服务B (acme.b)：v1.0.0 → v1.1.0"))
     }
 }

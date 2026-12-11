@@ -296,6 +296,36 @@
 - [ ] check 动作 risk 为 read 且只读；改动类动作幂等、改配置前备份、高危动作标 danger
 - [ ] 脚本没有 source lm.sh、没有交互式命令、没有 bash 专有语法（shell=sh 时）
 
+## 九、企业插件集（Plugin Bundle）团队分发格式
+
+企业需要向运维团队一键分发多个自建插件时，可将多个单文件插件或远程插件地址打包为一个插件集 Manifest JSON（支持通过「导入企业插件集」从本地 JSON、远程 URL 或剪贴板导入；原导入入口也会自动识别插件集）：
+
+```json
+{
+  "schema": 1,
+  "type": "bundle",
+  "name": "ACME 运维插件集",
+  "version": "1.0.0",
+  "description": "团队私有化服务标准运维插件包",
+  "plugins": [
+    {
+      "id": "acme.erp",
+      "name": "内部 ERP",
+      "version": "1.2.0",
+      "url": "https://ops.acme.local/plugins/erp.json"
+    },
+    {
+      "id": "acme.mq",
+      "url": "./mq.zip"
+    }
+  ]
+}
+```
+
+- `plugins` 数组中的每一项既可以是**远程引用**（`url` 支持完整 `http(s)://` 或相对插件集 URL 的相对路径，目标可为 `.json` 或 `.zip`），也可以直接内联完整的**单文件插件对象**（包含 `schema`、`id`、`actions`、`files` 等）。
+- 也兼容顶层直接为 JSON 数组 `[ { ... }, { ... } ]` 的极简格式。
+- **增量更新规则**：导入插件集时保留本机已有的其他自定义插件；同 `id` 且版本号与内容指纹均未变化时自动跳过，版本或内容有变化时覆盖更新，单个条目失败不阻断其余合法插件导入。
+
 ---
 
 ## 我的服务说明

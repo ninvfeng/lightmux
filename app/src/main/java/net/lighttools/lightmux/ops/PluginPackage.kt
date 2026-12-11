@@ -79,17 +79,24 @@ object PluginPackage {
     }
 
     /**
-     * 从剪贴板或 AI 回复中提取单文件插件 JSON：
-     * AI 常在 ```json 代码块前后附带解释说明，先抽代码块，再兜底取首 `{` 到尾 `}`。
+     * 从剪贴板或 AI 回复中提取插件 JSON（支持单文件插件对象 `{...}` 或数组格式插件集 `[...]`）：
+     * AI 常在 ```json 代码块前后附带解释说明，先抽代码块，再兜底取外层 `{...}` 或 `[...]`。
      */
     fun extractManifestJson(raw: String): String {
         val cleaned = raw.removePrefix("\uFEFF").replace("\r\n", "\n").trim()
-        // 优先提取 ```json ... ``` 或 ``` ... ``` 中的 JSON 对象
-        val fence = Regex("```(?:json)?\\s*\\n(\\{.*?\\})\\s*\\n```", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE))
+        // 优先提取 ```json ... ``` 或 ``` ... ``` 中的 JSON 对象或数组
+        val fence = Regex("```(?:json)?\\s*\\n([\\{\\[].*?[\\}\\]])\\s*\\n```", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE))
         fence.find(cleaned)?.let { return it.groupValues[1].trim() }
-        val start = cleaned.indexOf('{')
-        val end = cleaned.lastIndexOf('}')
-        if (start >= 0 && end > start) return cleaned.substring(start, end + 1).trim()
+        val objStart = cleaned.indexOf('{')
+        val arrStart = cleaned.indexOf('[')
+        val useArray = arrStart >= 0 && (objStart < 0 || arrStart < objStart)
+        if (useArray) {
+            val end = cleaned.lastIndexOf(']')
+            if (end > arrStart) return cleaned.substring(arrStart, end + 1).trim()
+        } else if (objStart >= 0) {
+            val end = cleaned.lastIndexOf('}')
+            if (end > objStart) return cleaned.substring(objStart, end + 1).trim()
+        }
         return cleaned
     }
 
@@ -133,5 +140,19 @@ object PluginPackage {
         val hostPart = trimmed.substringAfter("://").substringBefore('/').substringBefore('?').substringBefore('#')
         if (hostPart.isBlank() || hostPart.any { it.isWhitespace() }) return null
         return trimmed
+    }
+
+    /**
+     * 解析插件集条目的远程地址：支持完整 http/https URL，也支持相对于插件集 manifest URL 的相对路径。
+     */
+    fun resolveBundleItemUrl(baseUrl: String?, itemUrl: String): String? {
+        val trimmed = itemUrl.trim()
+        if (trimmed.isEmpty()) return null
+        normalizeUrl(trimmed)?.let { return it }
+        val base = baseUrl?.let(::normalizeUrl) ?: return null
+        return runCatching {
+            val resolved = java.net.URI(base).resolve(trimmed).toString()
+            normalizeUrl(resolved)
+        }.getOrNull()
     }
 }

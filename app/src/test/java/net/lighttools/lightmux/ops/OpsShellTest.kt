@@ -211,7 +211,7 @@ class BuiltinAndPromptTest {
 
     @Test
     fun `内置插件全部通过校验且支持单文件导出往返`() {
-        assertTrue(PluginRepository.BUILTIN_IDS.containsAll(listOf("docker", "nginx", "syshealth", "mysql", "redis")))
+        assertTrue(PluginRepository.BUILTIN_IDS.containsAll(listOf("docker", "compose", "nginx", "syshealth", "mysql", "redis")))
         PluginRepository.BUILTIN_IDS.forEach { id ->
             val p = OpsTestSupport.builtin(id)
             val raw = OpsTestSupport.readDir(File(OpsTestSupport.assets, "ops/plugins/$id")).toMutableMap()
@@ -306,6 +306,13 @@ class BuiltinAndPromptTest {
             val outcome = Inspection.outcomeOf(r, 0, null)
             assertTrue("$id 结论 $outcome", outcome != Inspection.Outcome.RunError)
         }
+
+        // Docker Compose：自动发现、输出关键 kv，无 Docker/Compose 或无项目时不报错
+        val cmpReport = runStatus("compose")
+        assertTrue(cmpReport.kv.containsKey("compose_version"))
+        assertTrue(cmpReport.kv.containsKey("stacks_total"))
+        assertTrue(cmpReport.checks.isNotEmpty())
+        assertTrue(Inspection.outcomeOf(cmpReport, 0, null) != Inspection.Outcome.RunError)
     }
 
     @Test
@@ -317,9 +324,30 @@ class BuiltinAndPromptTest {
         val r = RunReport().plusLines(out.lines())
         assertEquals("未部署", r.kv[Inspection.ABSENT_KEY])
         assertTrue(out.contains("未检测到 X"))
-        listOf("docker", "nginx", "mysql", "redis").forEach { id ->
+        listOf("docker", "compose", "nginx", "mysql", "redis").forEach { id ->
             assertTrue("$id 的 status 没有调用 lm_absent", OpsTestSupport.builtin(id).files.getValue("scripts/status.sh").contains("lm_absent "))
         }
+    }
+
+    @Test
+    fun `Docker Compose 插件：动作风险与预演配置符合规范`() {
+        val p = OpsTestSupport.builtin("compose")
+        assertEquals(Risk.Danger, p.action("down")!!.risk)
+        assertTrue(p.action("down")!!.dryRun)
+        assertTrue(p.action("down")!!.confirm.isNotBlank())
+        listOf("up", "restart", "pull_recreate").forEach { id ->
+            val a = p.action(id)
+            assertNotNull("compose 缺少 $id", a)
+            assertEquals(Risk.Change, a!!.risk)
+            assertTrue("compose/$id 应支持 dryRun", a.dryRun)
+        }
+        listOf("status", "collect", "logs", "config_check").forEach { id ->
+            val a = p.action(id)
+            assertNotNull("compose 缺少 $id", a)
+            assertEquals("compose/$id 必须只读", Risk.Read, a!!.risk)
+        }
+        assertEquals("collect", p.ai.context)
+        assertTrue(p.ai.hint.isNotBlank())
     }
 
     @Test
@@ -345,13 +373,17 @@ class BuiltinAndPromptTest {
     }
 
     @Test
-    fun `开发提示词里的完整示例可以直接导入`() {
+    fun `开发提示词里的完整示例与插件集示例可以直接导入`() {
         val prompt = File(OpsTestSupport.assets, "ops/dev-prompt.md").readText()
-        val block = Regex("```json\\n(\\{.*?\\n})\\n```", RegexOption.DOT_MATCHES_ALL).find(prompt)
-        assertNotNull("提示词里找不到 json 示例", block)
-        val plugin = OpsTestSupport.parseOk(block!!.groupValues[1])
+        val blocks = Regex("```json\\n(\\{.*?\\n})\\n```", RegexOption.DOT_MATCHES_ALL).findAll(prompt).toList()
+        assertTrue("提示词里应包含单插件示例与插件集示例", blocks.size >= 2)
+        val plugin = OpsTestSupport.parseOk(blocks[0].groupValues[1])
         assertTrue(plugin.panel.sections.size >= 4)
         assertNotNull(plugin.ai.context)
+
+        val bundleRes = PluginBundle.parse(blocks[1].groupValues[1], baseUrl = "https://ops.acme.local/plugins/bundle.json")
+        assertTrue("插件集示例解析失败：$bundleRes", bundleRes is PluginBundle.ParseResult.Ok)
+        assertTrue((bundleRes as PluginBundle.ParseResult.Ok).spec.entries.size >= 2)
     }
 
     @Test

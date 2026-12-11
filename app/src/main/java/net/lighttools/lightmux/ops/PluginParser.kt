@@ -34,28 +34,77 @@ object PluginParser {
         val root = try {
             Json.parseObject(manifestText)
         } catch (e: Json.ParseException) {
-            return ParseOutcome.Invalid(listOf(PluginIssue(MANIFEST, "JSON 格式错误：${e.message}")))
+            return ParseOutcome.Invalid(listOf(PluginIssue(MANIFEST, formatJsonError(manifestText, e))))
         }
-        return Ctx(root, packageFiles).run()
+        return parse(root, packageFiles)
     }
+
+    /** 供插件集等已解析成 Map 的调用方复用同一套校验规则。 */
+    fun parse(root: Map<String, Any?>, packageFiles: Map<String, String> = emptyMap()): ParseOutcome =
+        Ctx(root, packageFiles).run()
+
+    /** 把校验错误格式化为可直接贴给 AI 修复的纯文本清单。 */
+    fun formatIssues(issues: List<PluginIssue>): String =
+        issues.joinToString("\n") { "• ${it.path}：${it.message}" }
+
+    /** 把字节偏移换算成「第几行第几列 + 上下文片段」，方便开发者和 AI 一次定位语法错。 */
+    internal fun formatJsonError(text: String, e: Json.ParseException): String {
+        val pos = e.offset.coerceIn(0, text.length)
+        var line = 1
+        var col = 1
+        for (i in 0 until pos) {
+            if (text[i] == '\n') { line++; col = 1 } else col++
+        }
+        val start = (pos - 16).coerceAtLeast(0)
+        val end = (pos + 20).coerceAtMost(text.length)
+        val snippet = text.substring(start, end).replace("\n", "\\n").replace("\r", "")
+        val hint = when {
+            e.message?.contains("expected key") == true -> "（常见原因：对象末尾多写了逗号，或键名没加双引号）"
+            e.message?.contains("expected ',' or '}'") == true || e.message?.contains("expected ',' or ']'") == true ->
+                "（常见原因：字段之间漏了逗号，或字符串内的双引号未写成 \\\"）"
+            e.message?.contains("unterminated string") == true -> "（常见原因：字符串未闭合，或脚本换行未写成 \\n）"
+            e.message?.contains("top level is not an object") == true -> "（插件清单顶层必须是 JSON 对象 {...}）"
+            else -> ""
+        }
+        val near = if (snippet.isNotBlank()) "，附近：「$snippet」" else ""
+        return "JSON 格式错误（第 $line 行第 $col 列）：${e.message}$near$hint"
+    }
+
+    private val ROOT_TYPOS = mapOf(
+        "action" to "actions",
+        "scripts" to "files",
+        "ui" to "panel",
+        "schemaVersion" to "schema",
+        "schema_version" to "schema",
+    )
 
     private class Ctx(val root: Map<String, Any?>, val packageFiles: Map<String, String>) {
         val issues = mutableListOf<PluginIssue>()
         val warnings = mutableListOf<PluginIssue>()
 
         fun err(path: String, msg: String) { issues += PluginIssue(path, msg) }
+        fun warn(path: String, msg: String) { warnings += PluginIssue(path, msg) }
 
         fun run(): ParseOutcome {
+            ROOT_TYPOS.forEach { (bad, good) ->
+                if (bad in root && good !in root) {
+                    warn(bad, "检测到常见拼写差异「$bad」，规范字段名是「$good」")
+                }
+            }
             val schema = root.long("schema")
-            if (schema == null) err("schema", "缺少 schema（当前为 $SCHEMA）")
-            else if (schema.toInt() != SCHEMA) err("schema", "不支持的 schema $schema，本版本只认 $SCHEMA")
+            if (schema == null) {
+                val hint = if ("schemaVersion" in root || "schema_version" in root) "（请改用字段名 \"schema\": $SCHEMA）" else ""
+                err("schema", "缺少 schema（当前为 $SCHEMA）$hint")
+            } else if (schema.toInt() != SCHEMA) {
+                err("schema", "不支持的 schema $schema，本版本只认 $SCHEMA")
+            }
 
             val id = root.str("id").orEmpty()
-            if (!ID.matches(id)) err("id", "id 必须是 2～48 位小写字母、数字、点、横杠、下划线，且以字母或数字开头")
-            val name = root.str("name").orEmpty().ifBlank { err("name", "缺少 name"); id }
-            val version = root.str("version").orEmpty().ifBlank { err("version", "缺少 version"); "0" }
+            if (!ID.matches(id)) err("id", "id「$id」不合法：必须是 2～48 位小写字母、数字、点、横杠、下划线，且以字母或数字开头（如 acme.redis）")
+            val name = root.str("name").orEmpty().ifBlank { err("name", "缺少 name（插件显示名）"); id }
+            val version = root.str("version").orEmpty().ifBlank { err("version", "缺少 version（如 1.0.0）"); "0" }
             val shell = root.str("shell") ?: "sh"
-            if (shell !in SHELLS) err("shell", "shell 只能是 sh 或 bash")
+            if (shell !in SHELLS) err("shell", "shell 只能是 sh 或 bash，当前为「$shell」")
 
             val files = collectFiles()
             val actions = parseActions(files)
@@ -106,14 +155,19 @@ object PluginParser {
 
         private fun parseActions(files: Map<String, String>): List<OpsAction> {
             val raw = root.list("actions")
-            if (raw == null) { err("actions", "缺少 actions 数组"); return emptyList() }
+            if (raw == null) {
+                val hint = if ("action" in root) "（检测到字段 \"action\"，请改为数组 \"actions\"）" else ""
+                err("actions", "缺少 actions 数组$hint")
+                return emptyList()
+            }
             val seen = mutableSetOf<String>()
+            val existingFilesHint = if (files.isEmpty()) "" else "；当前已有文件：${files.keys.take(5).joinToString(", ")}${if (files.size > 5) " 等" else ""}"
             return raw.mapIndexedNotNull { i, item ->
                 val p = "actions[$i]"
                 @Suppress("UNCHECKED_CAST")
                 val a = item as? Map<String, Any?> ?: run { err(p, "必须是对象"); return@mapIndexedNotNull null }
                 val id = a.str("id").orEmpty()
-                if (!ACTION_ID.matches(id)) err("$p.id", "动作 id 必须是小写字母开头的 snake_case（如 restart_daemon）")
+                if (!ACTION_ID.matches(id)) err("$p.id", "动作 id「$id」不合法：必须是小写字母开头的 snake_case（如 restart_daemon）")
                 if (!seen.add(id)) err("$p.id", "动作 id「$id」重复")
                 val kind = when (a.str("kind") ?: "action") {
                     "check" -> ActionKind.Check
@@ -126,8 +180,8 @@ object PluginParser {
                 val privilege = a.str("privilege") ?: "user"
                 if (privilege != "user" && privilege != "root") err("$p.privilege", "privilege 只能是 user 或 root")
                 val script = a.str("script").orEmpty()
-                if (script.isBlank()) err("$p.script", "缺少 script")
-                else if (script !in files) err("$p.script", "脚本 $script 不在插件包里（目录插件放对应路径，单文件插件写进 files）")
+                if (script.isBlank()) err("$p.script", "缺少 script（如 scripts/status.sh）")
+                else if (script !in files) err("$p.script", "脚本 $script 不在插件包里（目录插件放对应路径，单文件插件写进 files$existingFilesHint）")
                 val defaultTimeout = if (kind == ActionKind.Check) 60 else 1800
                 val timeout = (a.long("timeout") ?: defaultTimeout.toLong()).toInt()
                 if (timeout !in 1..MAX_TIMEOUT_SEC) err("$p.timeout", "timeout 取值 1～$MAX_TIMEOUT_SEC 秒")
@@ -272,9 +326,12 @@ object PluginParser {
                 }
                 if (ref == null) { err("$path[$i]", "必须是动作 id 或 {action, label, params}"); return@mapIndexedNotNull null }
                 val target = byId[ref.action]
-                if (target == null) err("$path[$i]", "引用了不存在的动作 ${ref.action}")
-                else ref.params.keys.filter { k -> target.params.none { it.id == k } }.forEach {
-                    err("$path[$i].params.$it", "动作 ${ref.action} 没有参数 $it")
+                if (target == null) {
+                    val avail = if (byId.isEmpty()) "" else "（已声明动作：${byId.keys.take(8).joinToString(", ")}）"
+                    err("$path[$i]", "引用了不存在的动作 ${ref.action}$avail")
+                } else ref.params.keys.filter { k -> target.params.none { it.id == k } }.forEach {
+                    val availParams = if (target.params.isEmpty()) "该动作未声明任何参数" else "可用参数：${target.params.joinToString(", ") { p -> p.id }}"
+                    err("$path[$i].params.$it", "动作 ${ref.action} 没有参数 $it（$availParams）")
                 }
                 ref
             }

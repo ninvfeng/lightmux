@@ -28,6 +28,7 @@ sealed interface PluginSource {
         const val FOLDER = "folder"
         const val TEXT = "text"
         const val URL = "url"
+        const val BUNDLE = "bundle"
     }
 }
 
@@ -44,6 +45,7 @@ data class BrokenPlugin(val dirName: String, val issues: List<PluginIssue>)
 
 sealed interface ImportResult {
     data class Ok(val plugin: OpsPlugin, val replacedVersion: String?, val skipped: List<String>) : ImportResult
+    data class Bundle(val summary: PluginBundle.ImportSummary) : ImportResult
     data class Invalid(val issues: List<PluginIssue>) : ImportResult
     data class Failed(val message: String) : ImportResult
 }
@@ -152,17 +154,23 @@ class PluginRepository(private val context: Context) {
 
     // ---- 导入 ----------------------------------------------------------------
 
-    suspend fun importZip(uri: Uri): ImportResult = importRaw(PluginSource.ZIP, null) {
-        val bytes = context.contentResolver.openInputStream(uri)?.use { input ->
-            val buf = input.readBytes()
-            if (buf.size > PluginPackage.MAX_RAW_BYTES) throw PluginPackage.PackageException("压缩包超过 ${PluginPackage.MAX_RAW_BYTES / 1024 / 1024}MB")
-            buf
-        } ?: throw IOException("无法读取所选文件")
-        // 允许直接选一个 plugin.json（或保存下来的单文件插件文本）
-        if (isZipBytes(bytes)) PluginPackage.unzip(bytes)
-        else {
-            val text = PluginPackage.decodeText(bytes)
-                ?: throw PluginPackage.PackageException("文件既不是 zip 压缩包，也不是 UTF-8 文本")
+    suspend fun importZip(uri: Uri): ImportResult {
+        val bytes = withContext(Dispatchers.IO) {
+            runCatching {
+                context.contentResolver.openInputStream(uri)?.use { input ->
+                    val buf = input.readBytes()
+                    if (buf.size > PluginPackage.MAX_RAW_BYTES) throw PluginPackage.PackageException("压缩包超过 ${PluginPackage.MAX_RAW_BYTES / 1024 / 1024}MB")
+                    buf
+                } ?: throw IOException("无法读取所选文件")
+            }
+        }.getOrElse { return ImportResult.Failed(it.message ?: it.javaClass.simpleName) }
+        if (isZipBytes(bytes)) {
+            return importRaw(PluginSource.ZIP, null) { PluginPackage.unzip(bytes) }
+        }
+        val text = PluginPackage.decodeText(bytes)
+            ?: return ImportResult.Failed("文件既不是 zip 压缩包，也不是 UTF-8 文本")
+        if (PluginBundle.isBundleJson(text)) return importBundleText(text, baseUrl = null)
+        return importRaw(PluginSource.ZIP, null) {
             mapOf(PluginParser.MANIFEST to PluginPackage.extractManifestJson(text).toByteArray())
         }
     }
@@ -181,27 +189,162 @@ class PluginRepository(private val context: Context) {
         }
     }
 
-    /** 从剪贴板导入单文件插件（AI 生成后直接复制过来，自动剥离代码块与前后说明）。 */
-    suspend fun importText(text: String): ImportResult = importRaw(PluginSource.TEXT, null) {
-        mapOf(PluginParser.MANIFEST to PluginPackage.extractManifestJson(text).toByteArray())
+    /** 从剪贴板导入单文件插件或插件集（AI 生成后直接复制过来，自动剥离代码块与前后说明）。 */
+    suspend fun importText(text: String): ImportResult {
+        if (PluginBundle.isBundleJson(text)) return importBundleText(text, baseUrl = null)
+        return importRaw(PluginSource.TEXT, null) {
+            mapOf(PluginParser.MANIFEST to PluginPackage.extractManifestJson(text).toByteArray())
+        }
     }
 
     /**
-     * 从 HTTP/HTTPS URL 导入插件（支持 .zip 压缩包或单文件 plugin.json）。
+     * 从 HTTP/HTTPS URL 导入插件或企业插件集（支持 .zip 压缩包、单文件 plugin.json 或 bundle manifest JSON）。
      * 记住 URL 以便后续一键重新拉取更新。
      */
     suspend fun importUrl(rawUrl: String): ImportResult {
         val url = PluginPackage.normalizeUrl(rawUrl)
             ?: return ImportResult.Failed("请输入合法的 http:// 或 https:// 地址")
+        val bytes = withContext(Dispatchers.IO) { runCatching { downloadBytes(url) } }
+            .getOrElse { return ImportResult.Failed(it.message ?: it.javaClass.simpleName) }
+        if (isZipBytes(bytes)) {
+            return importRaw(PluginSource.URL, url) { PluginPackage.unzip(bytes) }
+        }
+        val text = PluginPackage.decodeText(bytes)
+            ?: return ImportResult.Failed("下载的内容既不是 zip 压缩包，也不是 UTF-8 文本")
+        if (PluginBundle.isBundleJson(text)) return importBundleText(text, baseUrl = url)
         return importRaw(PluginSource.URL, url) {
-            val bytes = downloadBytes(url)
-            if (isZipBytes(bytes)) PluginPackage.unzip(bytes)
-            else {
-                val text = PluginPackage.decodeText(bytes)
-                    ?: throw PluginPackage.PackageException("下载的内容既不是 zip 压缩包，也不是 UTF-8 文本")
-                mapOf(PluginParser.MANIFEST to PluginPackage.extractManifestJson(text).toByteArray())
+            mapOf(PluginParser.MANIFEST to PluginPackage.extractManifestJson(text).toByteArray())
+        }
+    }
+
+    /** 显式导入本地企业插件集 JSON 文件。 */
+    suspend fun importBundleFile(uri: Uri): ImportResult {
+        val text = withContext(Dispatchers.IO) {
+            runCatching {
+                val bytes = context.contentResolver.openInputStream(uri)?.use { input ->
+                    val buf = input.readBytes()
+                    if (buf.size > PluginPackage.MAX_RAW_BYTES) throw PluginPackage.PackageException("文件超过 ${PluginPackage.MAX_RAW_BYTES / 1024 / 1024}MB 上限")
+                    buf
+                } ?: throw IOException("无法读取所选文件")
+                PluginPackage.decodeText(bytes) ?: throw PluginPackage.PackageException("文件不是合法的 UTF-8 JSON 文本")
+            }
+        }.getOrElse { return ImportResult.Failed(it.message ?: it.javaClass.simpleName) }
+        return importBundleText(text, baseUrl = null)
+    }
+
+    /** 显式从远程 URL 导入企业插件集（Manifest JSON）。 */
+    suspend fun importBundleUrl(rawUrl: String): ImportResult {
+        val url = PluginPackage.normalizeUrl(rawUrl)
+            ?: return ImportResult.Failed("请输入合法的 http:// 或 https:// 地址")
+        val text = withContext(Dispatchers.IO) {
+            runCatching {
+                val bytes = downloadBytes(url)
+                PluginPackage.decodeText(bytes) ?: throw PluginPackage.PackageException("下载的内容不是合法的 UTF-8 JSON 文本")
+            }
+        }.getOrElse { return ImportResult.Failed(it.message ?: it.javaClass.simpleName) }
+        return importBundleText(text, baseUrl = url)
+    }
+
+    /**
+     * 批量导入并增量更新企业插件集：
+     * - 保留现有全部自定义插件，不删除未在插件集里列出的插件
+     * - 逐项校验/下载，单个条目失败不阻断其余合法插件导入
+     * - 相同 id 且版本与内容指纹都未变时自动跳过，否则更新
+     */
+    suspend fun importBundleText(text: String, baseUrl: String? = null): ImportResult = withContext(Dispatchers.IO) {
+        ensureLoaded()
+        val parsed = when (val r = PluginBundle.parse(text, baseUrl)) {
+            is PluginBundle.ParseResult.Invalid -> return@withContext ImportResult.Invalid(r.issues)
+            is PluginBundle.ParseResult.Ok -> r.spec
+        }
+        val existingImported = _installed.value
+            .filter { it.source is PluginSource.Imported }
+            .associate { it.plugin.id to PluginBundle.ExistingMeta(it.plugin.id, it.plugin.version, it.plugin.fingerprint) }
+            .toMutableMap()
+        val seenInBundle = mutableSetOf<String>()
+        val results = mutableListOf<PluginBundle.ItemResult>()
+        var changed = false
+
+        parsed.entries.forEach { entry ->
+            val loaded: Pair<PluginPackage.Normalized, Pair<String, String?>> = when (entry) {
+                is PluginBundle.Entry.Inline -> {
+                    val norm = PluginPackage.Normalized(entry.manifestJson, emptyMap(), emptyList())
+                    val srcKind = if (baseUrl != null) PluginSource.BUNDLE else PluginSource.BUNDLE
+                    norm to (srcKind to baseUrl)
+                }
+                is PluginBundle.Entry.Remote -> {
+                    val labelId = entry.hintId ?: "plugins[${entry.index}]"
+                    val labelName = entry.hintName ?: labelId
+                    val norm = runCatching {
+                        val bytes = downloadBytes(entry.url)
+                        if (isZipBytes(bytes)) PluginPackage.normalize(PluginPackage.unzip(bytes))
+                        else {
+                            val itemText = PluginPackage.decodeText(bytes)
+                                ?: throw PluginPackage.PackageException("下载的内容既不是 zip 也不是 UTF-8 文本")
+                            PluginPackage.Normalized(PluginPackage.extractManifestJson(itemText), emptyMap(), emptyList())
+                        }
+                    }.getOrElse { e ->
+                        results += PluginBundle.ItemResult(labelId, labelName, PluginBundle.ItemStatus.Failed, "下载失败：${e.message ?: e.javaClass.simpleName}")
+                        return@forEach
+                    }
+                    norm to (PluginSource.URL to entry.url)
+                }
+            }
+            val (pkg, sourceInfo) = loaded
+            val (srcKind, srcUri) = sourceInfo
+            when (val outcome = PluginParser.parse(pkg.manifest, pkg.files)) {
+                is ParseOutcome.Invalid -> {
+                    val fallbackId = when (entry) {
+                        is PluginBundle.Entry.Inline -> entry.manifest.str("id") ?: "plugins[${entry.index}]"
+                        is PluginBundle.Entry.Remote -> entry.hintId ?: "plugins[${entry.index}]"
+                    }
+                    val fallbackName = when (entry) {
+                        is PluginBundle.Entry.Inline -> entry.manifest.str("name") ?: fallbackId
+                        is PluginBundle.Entry.Remote -> entry.hintName ?: fallbackId
+                    }
+                    val reason = outcome.issues.take(3).joinToString("；") { "${it.path}: ${it.message}" } +
+                        if (outcome.issues.size > 3) " 等 ${outcome.issues.size} 项错误" else ""
+                    results += PluginBundle.ItemResult(fallbackId, fallbackName, PluginBundle.ItemStatus.Failed, reason)
+                }
+                is ParseOutcome.Ok -> {
+                    val plugin = outcome.plugin
+                    if (!seenInBundle.add(plugin.id)) {
+                        results += PluginBundle.ItemResult(plugin.id, plugin.name, PluginBundle.ItemStatus.Skipped, "插件集内 id 重复，已跳过")
+                        return@forEach
+                    }
+                    when (val decision = PluginBundle.decideMerge(plugin, existingImported[plugin.id])) {
+                        is PluginBundle.MergeDecision.Skip -> {
+                            results += PluginBundle.ItemResult(plugin.id, plugin.name, PluginBundle.ItemStatus.Skipped, "已是最新 v${decision.version}")
+                        }
+                        is PluginBundle.MergeDecision.Add -> {
+                            runCatching { mutex.withLock { write(plugin, pkg, srcKind, srcUri) } }
+                                .onSuccess {
+                                    changed = true
+                                    existingImported[plugin.id] = PluginBundle.ExistingMeta(plugin.id, plugin.version, plugin.fingerprint)
+                                    results += PluginBundle.ItemResult(plugin.id, plugin.name, PluginBundle.ItemStatus.Added, "v${plugin.version}")
+                                }
+                                .onFailure { e ->
+                                    results += PluginBundle.ItemResult(plugin.id, plugin.name, PluginBundle.ItemStatus.Failed, "写入失败：${e.message}")
+                                }
+                        }
+                        is PluginBundle.MergeDecision.Update -> {
+                            runCatching { mutex.withLock { write(plugin, pkg, srcKind, srcUri) } }
+                                .onSuccess {
+                                    changed = true
+                                    existingImported[plugin.id] = PluginBundle.ExistingMeta(plugin.id, plugin.version, plugin.fingerprint)
+                                    val detail = if (decision.contentChangedOnly) "v${decision.newVersion}（内容已更新）" else "v${decision.oldVersion} → v${decision.newVersion}"
+                                    results += PluginBundle.ItemResult(plugin.id, plugin.name, PluginBundle.ItemStatus.Updated, detail)
+                                }
+                                .onFailure { e ->
+                                    results += PluginBundle.ItemResult(plugin.id, plugin.name, PluginBundle.ItemStatus.Failed, "写入失败：${e.message}")
+                                }
+                        }
+                    }
+                }
             }
         }
+        if (changed) reload()
+        ImportResult.Bundle(PluginBundle.ImportSummary(parsed.name, parsed.version, results))
     }
 
     /** 目录或 URL 插件的热更新：从记住的来源再导一次。 */
@@ -341,6 +484,6 @@ class PluginRepository(private val context: Context) {
         private const val TAG = "PluginRepository"
         private const val SOURCE_FILE = ".lightmux-source.json"
         /** 内置插件。新增内置插件：放到 assets/ops/plugins/<id>/，再在这里登记。 */
-        val BUILTIN_IDS = listOf("syshealth", "docker", "nginx", "mysql", "redis")
+        val BUILTIN_IDS = listOf("syshealth", "docker", "compose", "nginx", "mysql", "redis")
     }
 }

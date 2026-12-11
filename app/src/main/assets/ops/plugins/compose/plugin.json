@@ -1,0 +1,289 @@
+{
+  "schema": 1,
+  "id": "compose",
+  "name": "Docker Compose",
+  "version": "1.0.0",
+  "icon": "🧱",
+  "author": "lightmux 官方示例",
+  "description": "自动发现 Compose 私有化服务栈，查看服务健康与端口，一键编排上线、重启、拉取更新、错误日志与 AI 排障",
+  "shell": "sh",
+  "panel": {
+    "refresh": "status",
+    "sections": [
+      {
+        "type": "stats",
+        "title": "概况",
+        "items": [
+          { "label": "Compose 版本", "value": "${compose_version}", "status": "${compose_status}" },
+          { "label": "服务栈", "value": "${stacks_running} 运行 / ${stacks_total} 发现", "status": "${stacks_status}" },
+          { "label": "异常服务", "value": "${services_bad} 个", "status": "${services_bad_status}" },
+          { "label": "运行服务", "value": "${services_running} / ${services_total}" }
+        ]
+      },
+      { "type": "checks", "title": "健康检查" },
+      {
+        "type": "table",
+        "title": "Compose 项目（Stacks）",
+        "source": "stacks",
+        "columns": [
+          { "key": "project", "label": "项目" },
+          { "key": "status", "label": "状态" },
+          { "key": "ports", "label": "暴露端口" },
+          { "key": "dir", "label": "目录" }
+        ],
+        "status": "state",
+        "actions": [
+          { "action": "up", "label": "上线 up -d", "params": { "dir": "${row.dir}" } },
+          { "action": "restart", "label": "重启", "params": { "dir": "${row.dir}" } },
+          { "action": "pull_recreate", "label": "拉取重建", "params": { "dir": "${row.dir}" } },
+          { "action": "logs", "label": "错误日志", "params": { "dir": "${row.dir}", "errors_only": "true" } }
+        ],
+        "empty": "未发现 Compose 项目（可在下方「自定义扫描目录」添加私有化部署目录，或直接「启动/上线」指定目录）"
+      },
+      {
+        "type": "table",
+        "title": "服务实例与端口",
+        "source": "services",
+        "columns": [
+          { "key": "service", "label": "服务" },
+          { "key": "project", "label": "项目" },
+          { "key": "ports", "label": "端口" },
+          { "key": "status", "label": "状态" }
+        ],
+        "status": "state",
+        "actions": [
+          { "action": "restart", "label": "重启服务", "params": { "dir": "${row.dir}", "service": "${row.service}" } },
+          { "action": "logs", "label": "错误日志", "params": { "dir": "${row.dir}", "service": "${row.service}", "errors_only": "true" } }
+        ],
+        "empty": "当前没有 Compose 管理的容器"
+      },
+      {
+        "type": "actions",
+        "title": "编排与维护",
+        "items": ["up", "restart", "pull_recreate", "logs", "config_check", "set_dirs", "down"]
+      },
+      { "type": "text", "title": "环境与扫描范围", "text": "${env_summary}" }
+    ]
+  },
+  "ai": {
+    "context": "collect",
+    "hint": "私有化 Docker Compose 常见故障与优先动作：1) YAML 语法错误、环境变量 .env 缺失或挂载路径不存在导致无法启动，先执行 config_check 校验配置，再修正后执行 up；2) 端口冲突（address already in use / Bind for 0.0.0.0:xx failed），需确认宿主机占用进程或调整端口映射；3) 镜像拉取失败/超时或私有仓库未登录，先排查网络或 Docker 镜像加速/登录状态，再执行 pull_recreate；4) 服务容器处于 Restarting / Exited 非 0 / unhealthy，先用 logs（开启仅看错误行）查最近错误日志，判断是配置/依赖未就绪还是代码异常，再针对性执行 restart 或 up；5) 数据库/Redis 等依赖未就绪导致业务服务启动失败，可先重启依赖服务或整栈执行 up；6) 仅在确认需要彻底下线时才建议 down（高危），避免默认勾选 volumes 删除数据卷。"
+  },
+  "actions": [
+    {
+      "id": "status",
+      "label": "刷新状态",
+      "kind": "check",
+      "privilege": "root",
+      "script": "scripts/status.sh",
+      "timeout": 60,
+      "hidden": true,
+      "description": "自动发现 Compose 项目（docker compose ls + 常见目录），汇总服务健康、端口与异常检查"
+    },
+    {
+      "id": "collect",
+      "label": "采集诊断信息",
+      "kind": "check",
+      "privilege": "root",
+      "script": "scripts/collect.sh",
+      "timeout": 60,
+      "hidden": true,
+      "description": "采集 Compose 版本、项目列表、异常容器状态、配置校验报错与最近错误日志供 AI 分析"
+    },
+    {
+      "id": "up",
+      "label": "启动 / 上线 (up -d)",
+      "kind": "action",
+      "risk": "change",
+      "privilege": "root",
+      "script": "scripts/up.sh",
+      "timeout": 900,
+      "dryRun": true,
+      "description": "先校验 compose 配置再执行 up -d 启动或更新服务栈",
+      "confirm": "将按项目目录中的 Compose 配置启动或重建变更的服务（先校验配置，配置有错不会执行）。",
+      "params": [
+        {
+          "id": "dir",
+          "label": "项目目录",
+          "type": "string",
+          "required": true,
+          "pattern": "^/",
+          "placeholder": "/opt/myapp",
+          "help": "包含 compose.yaml 或 docker-compose.yml 的绝对路径"
+        },
+        {
+          "id": "remove_orphans",
+          "label": "清理孤儿容器（--remove-orphans）",
+          "type": "bool",
+          "default": false
+        },
+        {
+          "id": "build",
+          "label": "启动前重新构建镜像（--build）",
+          "type": "bool",
+          "default": false
+        }
+      ]
+    },
+    {
+      "id": "restart",
+      "label": "重启服务",
+      "kind": "action",
+      "risk": "change",
+      "privilege": "root",
+      "script": "scripts/restart.sh",
+      "timeout": 300,
+      "dryRun": true,
+      "description": "重启整个 Compose 项目或指定单个服务",
+      "confirm": "重启期间对应服务会短暂中断。",
+      "params": [
+        {
+          "id": "dir",
+          "label": "项目目录",
+          "type": "string",
+          "required": true,
+          "pattern": "^/",
+          "placeholder": "/opt/myapp"
+        },
+        {
+          "id": "service",
+          "label": "服务名（留空重启整个项目）",
+          "type": "string",
+          "placeholder": "api"
+        }
+      ]
+    },
+    {
+      "id": "pull_recreate",
+      "label": "拉取镜像并重建",
+      "kind": "action",
+      "risk": "change",
+      "privilege": "root",
+      "script": "scripts/pull_recreate.sh",
+      "timeout": 1800,
+      "dryRun": true,
+      "description": "先校验配置，再拉取最新镜像（pull）并重建容器（up -d）",
+      "confirm": "会从镜像仓库拉取最新镜像并重建更新过的容器，期间业务可能短暂中断。",
+      "params": [
+        {
+          "id": "dir",
+          "label": "项目目录",
+          "type": "string",
+          "required": true,
+          "pattern": "^/",
+          "placeholder": "/opt/myapp"
+        },
+        {
+          "id": "service",
+          "label": "仅更新指定服务（留空更新整个项目）",
+          "type": "string",
+          "placeholder": "web"
+        }
+      ]
+    },
+    {
+      "id": "logs",
+      "label": "查看日志",
+      "kind": "check",
+      "privilege": "root",
+      "script": "scripts/logs.sh",
+      "timeout": 60,
+      "description": "查看 Compose 项目或单个服务的最近日志（可筛选错误行）",
+      "params": [
+        {
+          "id": "dir",
+          "label": "项目目录",
+          "type": "string",
+          "required": true,
+          "pattern": "^/",
+          "placeholder": "/opt/myapp"
+        },
+        {
+          "id": "service",
+          "label": "服务名（留空查全部服务）",
+          "type": "string",
+          "placeholder": "api"
+        },
+        {
+          "id": "lines",
+          "label": "最近行数",
+          "type": "number",
+          "default": 150
+        },
+        {
+          "id": "errors_only",
+          "label": "仅筛选错误/异常行",
+          "type": "bool",
+          "default": false
+        }
+      ]
+    },
+    {
+      "id": "config_check",
+      "label": "校验配置",
+      "kind": "check",
+      "privilege": "root",
+      "script": "scripts/config_check.sh",
+      "timeout": 60,
+      "description": "检查 Compose YAML 语法、变量替换，并列出已定义的服务与镜像",
+      "params": [
+        {
+          "id": "dir",
+          "label": "项目目录",
+          "type": "string",
+          "required": true,
+          "pattern": "^/",
+          "placeholder": "/opt/myapp"
+        }
+      ]
+    },
+    {
+      "id": "set_dirs",
+      "label": "自定义扫描目录",
+      "kind": "action",
+      "risk": "change",
+      "privilege": "user",
+      "script": "scripts/set_dirs.sh",
+      "timeout": 30,
+      "description": "配置额外的私有化服务父目录（用于自动发现未启动的 Compose 项目）",
+      "params": [
+        {
+          "id": "dirs",
+          "label": "额外扫描目录（每行一个绝对路径，留空清除）",
+          "type": "text",
+          "pattern": "^/",
+          "placeholder": "/app/services\n/srv/private",
+          "help": "默认已扫描 /opt、/srv、/data、/data/docker 与当前用户主目录"
+        }
+      ]
+    },
+    {
+      "id": "down",
+      "label": "停止并下线 (down)",
+      "kind": "action",
+      "risk": "danger",
+      "privilege": "root",
+      "script": "scripts/down.sh",
+      "timeout": 300,
+      "dryRun": true,
+      "description": "停止并移除该 Compose 项目的所有容器和网络（默认保留数据卷）",
+      "confirm": "会停止并删除该项目的全部容器，服务将不可访问！勾选删除数据卷会永久丢失持久化数据。",
+      "params": [
+        {
+          "id": "dir",
+          "label": "项目目录",
+          "type": "string",
+          "required": true,
+          "pattern": "^/",
+          "placeholder": "/opt/myapp"
+        },
+        {
+          "id": "volumes",
+          "label": "同时删除命名数据卷（-v，不可恢复）",
+          "type": "bool",
+          "default": false
+        }
+      ]
+    }
+  ]
+}

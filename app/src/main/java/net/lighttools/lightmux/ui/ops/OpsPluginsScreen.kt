@@ -30,6 +30,7 @@ import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.FolderZip
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Inventory2
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Refresh
@@ -70,6 +71,7 @@ import net.lighttools.lightmux.ops.ImportResult
 import net.lighttools.lightmux.ops.InstalledPlugin
 import net.lighttools.lightmux.ops.OpsAudit
 import net.lighttools.lightmux.ops.PluginPackage
+import net.lighttools.lightmux.ops.PluginParser
 import net.lighttools.lightmux.ops.PluginRepository
 import net.lighttools.lightmux.ops.PluginSource
 import net.lighttools.lightmux.ui.common.BackButton
@@ -98,6 +100,9 @@ class OpsPluginsViewModel(val repo: PluginRepository, private val audit: OpsAudi
     fun importFolder(uri: Uri) = run { repo.importFolder(uri) }
     fun importText(text: String) = run { repo.importText(text) }
     fun importUrl(url: String) = run { repo.importUrl(url) }
+    fun importBundleFile(uri: Uri) = run { repo.importBundleFile(uri) }
+    fun importBundleUrl(url: String) = run { repo.importBundleUrl(url) }
+    fun importBundleText(text: String) = run { repo.importBundleText(text) }
     fun reimport(id: String) = run { repo.reimport(id) }
 
     fun exportJson(id: String, onDone: (String?) -> Unit) {
@@ -140,9 +145,11 @@ fun OpsPluginsScreen(
     var inspecting by remember { mutableStateOf<InstalledPlugin?>(null) }
     var showAudit by remember { mutableStateOf(false) }
     var showUrlImport by remember { mutableStateOf(false) }
+    var showBundleImport by remember { mutableStateOf(false) }
     var showDevPrompt by remember { mutableStateOf(false) }
 
     val zipPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> uri?.let(vm::importZip) }
+    val bundlePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> uri?.let(vm::importBundleFile) }
     val folderPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri -> uri?.let(vm::importFolder) }
     val emptyClipboard = stringResource(R.string.ops_clipboard_empty)
 
@@ -205,6 +212,9 @@ fun OpsPluginsScreen(
                 ToolRow(Icons.Default.Link, stringResource(R.string.ops_import_url), stringResource(R.string.ops_import_url_desc)) {
                     showUrlImport = true
                 }
+                ToolRow(Icons.Default.Inventory2, stringResource(R.string.ops_import_bundle), stringResource(R.string.ops_import_bundle_desc)) {
+                    showBundleImport = true
+                }
                 HorizontalDivider(Modifier.padding(top = 8.dp))
                 SectionTitle(stringResource(R.string.ops_dev_section))
                 ToolRow(Icons.Default.ContentCopy, stringResource(R.string.ops_dev_prompt), stringResource(R.string.ops_dev_prompt_desc)) {
@@ -230,6 +240,21 @@ fun OpsPluginsScreen(
         ImportUrlDialog(
             onImport = { url -> showUrlImport = false; vm.importUrl(url) },
             onDismiss = { showUrlImport = false },
+        )
+    }
+    if (showBundleImport) {
+        ImportBundleDialog(
+            onImportUrl = { url -> showBundleImport = false; vm.importBundleUrl(url) },
+            onPickFile = {
+                showBundleImport = false
+                bundlePicker.launch(arrayOf("application/json", "text/plain", "*/*"))
+            },
+            onImportClipboard = {
+                showBundleImport = false
+                val text = readClipboard(context)
+                if (text.isNullOrBlank()) copyToClipboardToast(context, emptyClipboard) else vm.importBundleText(text)
+            },
+            onDismiss = { showBundleImport = false },
         )
     }
     if (showDevPrompt) {
@@ -435,9 +460,10 @@ private fun PluginDetailDialog(p: InstalledPlugin, onExportJson: () -> Unit, onD
                 PluginSource.FOLDER -> stringResource(R.string.ops_source_folder)
                 PluginSource.TEXT -> stringResource(R.string.ops_source_text)
                 PluginSource.URL -> stringResource(R.string.ops_source_url)
+                PluginSource.BUNDLE -> stringResource(R.string.ops_source_bundle)
                 else -> s.kind
             }
-            if (s.kind == PluginSource.URL && !s.uri.isNullOrBlank()) "$label · ${s.uri}" else label
+            if ((s.kind == PluginSource.URL || s.kind == PluginSource.BUNDLE) && !s.uri.isNullOrBlank()) "$label · ${s.uri}" else label
         }
     }
     AlertDialog(
@@ -514,6 +540,47 @@ private fun ToolRow(icon: ImageVector, title: String, desc: String, onClick: () 
 }
 
 @Composable
+private fun ImportBundleDialog(
+    onImportUrl: (String) -> Unit,
+    onPickFile: () -> Unit,
+    onImportClipboard: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var url by remember { mutableStateOf("") }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.ops_import_bundle_title)) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    stringResource(R.string.ops_import_bundle_intro),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                OutlinedTextField(
+                    value = url,
+                    onValueChange = { url = it },
+                    label = { Text(stringResource(R.string.ops_import_bundle_url_label)) },
+                    placeholder = { Text("https://ops.example.com/plugins-bundle.json") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    TextButton(onClick = onPickFile) { Text(stringResource(R.string.ops_import_bundle_pick_file)) }
+                    TextButton(onClick = onImportClipboard) { Text(stringResource(R.string.ops_import_bundle_clipboard)) }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = { onImportUrl(url) }, enabled = PluginPackage.normalizeUrl(url) != null) {
+                Text(stringResource(R.string.ops_import_action))
+            }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.cancel)) } },
+    )
+}
+
+@Composable
 private fun ImportResultDialog(r: ImportResult, onDismiss: () -> Unit, onCopy: (String) -> Unit) {
     val (title, body) = when (r) {
         is ImportResult.Ok -> stringResource(R.string.ops_import_ok_title) to buildString {
@@ -523,7 +590,12 @@ private fun ImportResultDialog(r: ImportResult, onDismiss: () -> Unit, onCopy: (
             )
             if (r.skipped.isNotEmpty()) append("\n\n").append(stringResource(R.string.ops_skipped, r.skipped.joinToString("\n")))
         }
-        is ImportResult.Invalid -> stringResource(R.string.ops_import_invalid) to r.issues.joinToString("\n") { "• ${it.path}：${it.message}" }
+        is ImportResult.Bundle -> {
+            val t = if (r.summary.failedCount > 0) stringResource(R.string.ops_import_bundle_partial_title)
+            else stringResource(R.string.ops_import_bundle_ok_title)
+            t to r.summary.formatReport()
+        }
+        is ImportResult.Invalid -> stringResource(R.string.ops_import_invalid) to PluginParser.formatIssues(r.issues)
         is ImportResult.Failed -> stringResource(R.string.ops_import_failed) to r.message
     }
     AlertDialog(
@@ -531,12 +603,18 @@ private fun ImportResultDialog(r: ImportResult, onDismiss: () -> Unit, onCopy: (
         title = { Text(title) },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState())) {
-                Text(body, style = MaterialTheme.typography.bodyMedium, fontFamily = if (r is ImportResult.Invalid) FontFamily.Monospace else null)
+                Text(
+                    body,
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontFamily = if (r is ImportResult.Invalid || r is ImportResult.Bundle) FontFamily.Monospace else null,
+                )
             }
         },
         confirmButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.ok)) } },
-        dismissButton = if (r !is ImportResult.Ok) ({
-            TextButton(onClick = { onCopy(body) }) { Text(stringResource(R.string.ops_copy_issues)) }
-        }) else null,
+        dismissButton = when (r) {
+            is ImportResult.Ok -> null
+            is ImportResult.Bundle -> ({ TextButton(onClick = { onCopy(body) }) { Text(stringResource(R.string.ops_copy_summary)) } })
+            else -> ({ TextButton(onClick = { onCopy(body) }) { Text(stringResource(R.string.ops_copy_issues)) } })
+        },
     )
 }

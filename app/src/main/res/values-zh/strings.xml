@@ -530,6 +530,7 @@
     <string name="ops_source_folder">本地目录</string>
     <string name="ops_source_text">剪贴板</string>
     <string name="ops_source_url">URL 地址</string>
+    <string name="ops_source_bundle">企业插件集</string>
     <string name="ops_detail_actions">包含动作（%1$d）</string>
     <string name="ops_delete_confirm">删除 %1$s？</string>
     <string name="ops_delete_message">只从本机移除插件，不影响服务器。</string>
@@ -545,6 +546,16 @@
     <string name="ops_import_url_desc">从企业内网或 HTTPS 地址拉取 .json / .zip 插件，支持一键更新</string>
     <string name="ops_import_url_label">插件地址</string>
     <string name="ops_import_url_hint">支持 HTTPS 直连；内网明文 HTTP 可先用端口转发映射为 http://127.0.0.1:端口</string>
+    <string name="ops_import_bundle">导入企业插件集</string>
+    <string name="ops_import_bundle_desc">从团队插件集 Manifest JSON 批量导入与增量更新（支持本地文件、URL、剪贴板）</string>
+    <string name="ops_import_bundle_title">导入企业插件集（Bundle）</string>
+    <string name="ops_import_bundle_intro">一次导入或增量更新多个企业插件，保留本机已有自建插件；版本与内容未变化的插件自动跳过。</string>
+    <string name="ops_import_bundle_url_label">插件集 Manifest URL</string>
+    <string name="ops_import_bundle_pick_file">选择本地 JSON 文件</string>
+    <string name="ops_import_bundle_clipboard">从剪贴板导入</string>
+    <string name="ops_import_bundle_ok_title">插件集导入完成</string>
+    <string name="ops_import_bundle_partial_title">插件集导入完成（部分失败）</string>
+    <string name="ops_copy_summary">复制明细</string>
     <string name="ops_import_action">导入</string>
     <string name="ops_clipboard_empty">剪贴板是空的</string>
     <string name="ops_dev_section">自建插件</string>
