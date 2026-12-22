@@ -122,7 +122,7 @@ lightmux 对 `TerminalSession` 做了传输无关改造（拆掉 forkpty、加 `
 
 ## 代码结构约定
 
-改之前先读 [CLAUDE.md](./CLAUDE.md) 的「架构要点」和 [PRD.md](./PRD.md) 的 §4、§6，
+改之前先读 [AGENTS.md](./AGENTS.md) 的「架构要点」和 [PRD.md](./PRD.md) 的 §4、§6，
 下面几条最容易踩：
 
 - **会话常驻**：`SessionManager` 活在 Application 作用域，不随导航销毁。破了这条 = 多会话卖点消失
@@ -131,7 +131,7 @@ lightmux 对 `TerminalSession` 做了传输无关改造（拆掉 forkpty、加 `
 - **主页状态放 ViewModel**：展开了哪些主机、滚动位置、探测缓存都不能放页面 `remember`
 - **纯逻辑与 UI 分离**：可测的东西抽成无 Android 依赖的 object，单测放 `app/src/test/`。
   本项目 CI 里没有真机，纯 Kotlin 逻辑是唯一能自动验证的部分，所以新加逻辑请一并加测试
-- **tmux 侧通道纪律**见 `CLAUDE.md`，其中「绝不向前台终端注入按键」和
+- **tmux 侧通道纪律**见 `AGENTS.md`，其中「绝不向前台终端注入按键」和
   「解析失败返回 `Malformed` 而不是空列表」是踩过坑的结论
 
 ## 两个仓库

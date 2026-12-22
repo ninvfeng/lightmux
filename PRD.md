@@ -420,7 +420,7 @@ void close();
 - 签名密钥独立生成、不入库，由 CNB 密钥仓库经 `LIGHTMUX_KEYSTORE*` 环境变量注入；
   本地没有这组变量时 release 回退 debug 签名，能出包，但不能覆盖安装正式版
 
-协作约定（提交格式、文案、注释、依赖许可）见 `CONTRIBUTING.md` 与 `CLAUDE.md`。
+协作约定（提交格式、文案、注释、依赖许可）见 `CONTRIBUTING.md` 与 `AGENTS.md`。
 
 ---
 
