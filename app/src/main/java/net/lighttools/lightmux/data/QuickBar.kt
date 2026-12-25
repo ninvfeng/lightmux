@@ -18,6 +18,7 @@ enum class QuickKey(val id: String, val label: String? = null, val ctrlChar: Cha
     Back("back"),
     Commands("cmd"),
     Files("files"),
+    QuickUpload("quick_upload"),
     Forward("forward"),
     // 用 `Ent` 不用 `⏎`：符号在小字号下糊成一团，三个字母反而认得快
     Enter("enter", "Ent"),
@@ -210,22 +211,23 @@ object QuickKeySize {
 object QuickBar {
 
     /**
-     * 默认顺序：返回、命令、文件、转发、`Ent`、`Esc`、方向键，然后才是 `Ctrl` 那一批。
+     * 默认顺序：返回、命令、文件、快捷上传、转发、`Ent`、`Esc`、方向键，然后才是 `Ctrl` 那一批。
      *
      * 返回排第一是因为终端页没有顶栏了（全屏留给终端），它是唯一的显式出口；
-     * 四格动作键挨在一起，剩下的才是真按键，这样一眼能看出哪几格「不发字符」。
-     * 转发紧跟文件：终端里刚起来的那个服务，转出来就在手机浏览器里开得了，
+     * 五格动作键挨在一起，剩下的才是真按键，这样一眼能看出哪几格「不发字符」。
+     * 快捷上传紧跟文件：两格都是传输入口，一格 browse 一格一步上传粘贴路径。
+     * 转发紧跟其后：终端里刚起来的那个服务，转出来就在手机浏览器里开得了，
      * 这条路径的起点几乎总是「我刚在这个终端里把它跑起来」。
      * `Ctrl` 排在方向键之后是妥协——它对 tmux 前缀键最要紧，但窄屏上要划一下才够得着，
      * 想提前的人去「管理」里拖一次即可。
      *
-     * 改这份默认值**只影响没动过快捷栏的用户**：动过的人存的是自己那份 id 串，
-     * 新增的键要去「管理」里加（这是有意的，见 [decodeKeys]——不能让默认值把用户排好的顺序推翻）。
+     * 改这份默认值**只影响没动过快捷栏的用户**；需要自动补给老用户的新动作键登记在 [MIGRATIONS]。
      */
     val DEFAULT_KEYS: List<QuickKey> = listOf(
         QuickKey.Back,
         QuickKey.Commands,
         QuickKey.Files,
+        QuickKey.QuickUpload,
         QuickKey.Forward,
         QuickKey.Enter,
         QuickKey.Esc,
@@ -242,8 +244,36 @@ object QuickBar {
         QuickKey.Slash,
     )
 
+    /** 升级后需要为既有配置一次性补齐的新动作键（新键 -> 参考锚点）。 */
+    data class Migration(val key: QuickKey, val after: QuickKey)
+
+    val MIGRATIONS: List<Migration> = listOf(
+        Migration(key = QuickKey.QuickUpload, after = QuickKey.Files),
+    )
+
+    val MIGRATION_IDS: Set<String> = MIGRATIONS.mapTo(mutableSetOf()) { it.key.id }
+
     /** 默认栏全是预设键；自定义键得用户自己加，默认值里不塞。 */
     fun defaultSlots(): List<QuickSlot> = DEFAULT_KEYS.map(QuickSlot::Preset)
+
+    /**
+     * 把新加入的动作键一次性插到既有栏位里。
+     *
+     * 栏位为空时不动——空串表示用户刻意清空了快捷栏，升级不该帮他往回塞键；
+     * 已经包含该键时原样返回。锚点在栏上则紧跟其后，不在则追加到末尾。
+     */
+    fun insertIfMissing(slots: List<QuickSlot>, key: QuickKey, after: QuickKey): List<QuickSlot> {
+        if (slots.isEmpty() || slots.any { it.id == key.id }) return slots
+        val anchorIndex = slots.indexOfFirst { it.id == after.id }
+        val insertAt = if (anchorIndex >= 0) anchorIndex + 1 else slots.size
+        return slots.toMutableList().apply { add(insertAt, QuickSlot.Preset(key)) }
+    }
+
+    fun decodeMigrated(raw: String?): Set<String> =
+        raw?.split(',')?.map { it.trim() }?.filterTo(mutableSetOf()) { it.isNotEmpty() }.orEmpty()
+
+    fun encodeMigrated(ids: Set<String>): String =
+        ids.map { it.trim() }.filter { it.isNotEmpty() }.distinct().sorted().joinToString(",")
 
     /**
      * 还原一条栏。`null`（没存过）才回落默认；空串是「用户把键全删了」，得如实还原成空。
@@ -251,14 +281,29 @@ object QuickBar {
      * 顺序串里没提到的自定义键补在末尾：老版本写盘时不认识这些 id 会把它们过滤掉，
      * 不补回来的话键还躺在库里、栏上却看不见——用户既按不到也删不掉。
      * 顺带也让「新加一个自定义键」只需写一次盘（写库即可，栏顺序自己跟上）。
+     *
+     * [migrated] 记录已经执行过「老配置补新键」的 id：调用方（`SettingsStore`）在读盘时传入
+     * 持久化集合，在用户主动保存栏位后把 [MIGRATION_IDS] 记进去——这样老用户升级能自动看见
+     * 新按钮，主动移除后也不会在下一次启动时又被插回来。
      */
-    fun decodeSlots(raw: String?, customs: List<QuickCustomKey> = emptyList()): List<QuickSlot> {
+    fun decodeSlots(
+        raw: String?,
+        customs: List<QuickCustomKey> = emptyList(),
+        migrated: Set<String> = MIGRATION_IDS,
+    ): List<QuickSlot> {
         val byId = customs.associateBy { it.id }
-        val ordered = raw?.split(',')
+        var ordered = raw?.split(',')
             ?.map { it.trim() }
             ?.mapNotNull { id -> QuickKey.of(id)?.let(QuickSlot::Preset) ?: byId[id]?.let(QuickSlot::Custom) }
             ?.distinctBy { it.id }
             ?: defaultSlots()
+        if (raw != null) {
+            for (migration in MIGRATIONS) {
+                if (migration.key.id !in migrated) {
+                    ordered = insertIfMissing(ordered, migration.key, migration.after)
+                }
+            }
+        }
         val seen = ordered.mapTo(mutableSetOf()) { it.id }
         return ordered + customs.filterNot { it.id in seen }.map(QuickSlot::Custom)
     }

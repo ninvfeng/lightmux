@@ -268,18 +268,11 @@ class TransferQueue(
     }
 
     /** 部分第三方 provider 就是不给 `DISPLAY_NAME`，拿不到时得有个能落地的名字。 */
-    private fun displayName(uri: Uri): String? = runCatching {
-        resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
-            if (cursor.moveToFirst()) cursor.getString(0) else null
-        }
-    }.getOrNull()?.takeIf { SftpPath.isValidName(it) }
+    private fun displayName(uri: Uri): String? =
+        resolver.queryDisplayName(uri)?.takeIf { SftpPath.isValidName(it) }
 
     /** 长度拿不到就是 0，此时进度条只显示已传字节数，不假装知道百分比。 */
-    private fun sizeOf(uri: Uri): Long = runCatching {
-        resolver.query(uri, arrayOf(OpenableColumns.SIZE), null, null, null)?.use { cursor ->
-            if (cursor.moveToFirst() && !cursor.isNull(0)) cursor.getLong(0) else 0L
-        } ?: 0L
-    }.getOrDefault(0L)
+    private fun sizeOf(uri: Uri): Long = resolver.queryFileSize(uri)
 
     private fun fallbackName(): String = "upload-${System.currentTimeMillis()}"
 
@@ -287,3 +280,17 @@ class TransferQueue(
         const val PROGRESS_INTERVAL_MS = 200L
     }
 }
+
+/** 读取 SAF 的原始显示名；调用方按需校验或清洗。 */
+internal fun ContentResolver.queryDisplayName(uri: Uri): String? = runCatching {
+    query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+        if (cursor.moveToFirst()) cursor.getString(0) else null
+    }
+}.getOrNull()
+
+/** 读取 SAF 文件长度；拿不到时返回 0，UI 退回不定长进度。 */
+internal fun ContentResolver.queryFileSize(uri: Uri): Long = runCatching {
+    query(uri, arrayOf(OpenableColumns.SIZE), null, null, null)?.use { cursor ->
+        if (cursor.moveToFirst() && !cursor.isNull(0)) cursor.getLong(0) else 0L
+    } ?: 0L
+}.getOrDefault(0L)

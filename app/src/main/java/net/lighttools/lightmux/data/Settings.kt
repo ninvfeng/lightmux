@@ -132,13 +132,14 @@ class SettingsStore(context: Context) {
     val settings: Flow<AppSettings> = store.data.map { prefs ->
         // 栏的顺序里可能含自定义键的 id，得先把库取出来才解得开
         val customs = QuickCustomKeys.decode(prefs[KEY_QUICK_CUSTOM_KEYS])
+        val migrated = QuickBar.decodeMigrated(prefs[KEY_QUICK_KEYS_MIGRATED])
         AppSettings(
             language = LanguageOption.of(prefs[KEY_LANGUAGE]),
             theme = ThemeOption.of(prefs[KEY_THEME]),
             palette = TerminalPalette.of(prefs[KEY_PALETTE]),
             terminalTextSizeSp = (prefs[KEY_TEXT_SIZE] ?: AppSettings.DEFAULT_TERMINAL_TEXT_SIZE_SP)
                 .coerceIn(AppSettings.MIN_TERMINAL_TEXT_SIZE_SP, AppSettings.MAX_TERMINAL_TEXT_SIZE_SP),
-            quickSlots = QuickBar.decodeSlots(prefs[KEY_QUICK_KEYS], customs),
+            quickSlots = QuickBar.decodeSlots(prefs[KEY_QUICK_KEYS], customs, migrated),
             // 没存过新键就看旧的三档：0.1.11–0.1.13 调过宽松的人，不该升级一下被打回紧凑
             quickKeyWidthDp = prefs[KEY_QUICK_KEY_WIDTH]?.let { QuickKeySize.clamp(it) }
                 ?: QuickKeySize.ofLegacyId(prefs[KEY_QUICK_KEY_SIZE_LEGACY]),
@@ -180,7 +181,13 @@ class SettingsStore(context: Context) {
         store.edit { it[KEY_TEXT_SIZE] = clamped }
     }
 
-    suspend fun setQuickSlots(slots: List<QuickSlot>) = put(KEY_QUICK_KEYS, QuickBar.encodeSlots(slots))
+    suspend fun setQuickSlots(slots: List<QuickSlot>) {
+        store.edit {
+            it[KEY_QUICK_KEYS] = QuickBar.encodeSlots(slots)
+            val current = QuickBar.decodeMigrated(it[KEY_QUICK_KEYS_MIGRATED])
+            it[KEY_QUICK_KEYS_MIGRATED] = QuickBar.encodeMigrated(current + QuickBar.MIGRATION_IDS)
+        }
+    }
 
     /**
      * 自定义键的库。**增删改都只写这一条**——栏的顺序会自己跟上（见 [QuickBar.decodeSlots]）：
@@ -207,6 +214,7 @@ class SettingsStore(context: Context) {
         val KEY_PALETTE = stringPreferencesKey("terminal_palette")
         val KEY_TEXT_SIZE = intPreferencesKey("terminal_text_size_sp")
         val KEY_QUICK_KEYS = stringPreferencesKey("quick_keys")
+        val KEY_QUICK_KEYS_MIGRATED = stringPreferencesKey("quick_keys_migrated")
         val KEY_QUICK_CUSTOM_KEYS = stringPreferencesKey("quick_custom_keys")
         val KEY_QUICK_KEY_WIDTH = intPreferencesKey("quick_key_width_dp")
         val KEY_QUICK_KEY_SIZE_LEGACY = stringPreferencesKey("quick_key_size")

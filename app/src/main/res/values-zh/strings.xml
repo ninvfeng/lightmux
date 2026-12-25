@@ -77,6 +77,16 @@
     <string name="quick_key_seq_empty">点下面的键加进序列</string>
     <string name="quick_key_char">字母或符号</string>
     <string name="quick_enter_on_tap">按下即执行（自动回车）</string>
+    <string name="quick_upload">快捷上传</string>
+    <string name="quick_upload_preparing">正在准备上传…</string>
+    <string name="quick_upload_progress_single">正在上传 %1$s · %2$s</string>
+    <string name="quick_upload_progress_multi">正在上传 %1$d/%2$d：%3$s · %4$s</string>
+    <string name="quick_upload_done_single">已上传并粘贴：%1$s</string>
+    <string name="quick_upload_done_multi">已上传并粘贴 %1$d 个文件</string>
+    <string name="quick_upload_partial">已粘贴 %1$d 个，%2$d 个失败：%3$s</string>
+    <string name="quick_upload_failed">快捷上传失败：%1$s</string>
+    <string name="quick_upload_not_connected">当前未连接，请等待会话连接后再上传</string>
+    <string name="quick_upload_cancelled">已取消上传</string>
     <string name="reorder">拖动排序</string>
     <string name="remove">移除</string>
 

@@ -62,6 +62,15 @@ class LocalTreeFile(val path: String, val source: LocalSource)
 /** 远端一个目录里有什么。[names] 是全部条目名（判重名用），[dirs] 是其中的真目录（决定还要不要往下探）。 */
 class DirNames(val names: Set<String>, val dirs: Set<String>)
 
+/** 终端快捷上传的单个失败项。 */
+data class QuickUploadFailure(val name: String, val error: String)
+
+/** 终端快捷上传一批文件的汇总结果。 */
+data class QuickUploadResult(
+    val uploadedPaths: List<String>,
+    val failures: List<QuickUploadFailure>,
+)
+
 /** 用户取消了传输。从进度回调里抛出来打断 sshj 的复制循环，见 [SftpRepository.upload]。 */
 class TransferCancelledException : IOException("transfer cancelled")
 
@@ -121,6 +130,10 @@ class SftpRepository(private val sessions: SessionManager) {
      * 不复用 [list]：那边要排序、要建 [RemoteEntry]，而预检只关心「有没有这个名字」。
      */
     suspend fun listNames(host: Host, path: String): DirNames? = onLane(host, Lane.BROWSE) { client ->
+        listDirNames(client, path)
+    }
+
+    private fun listDirNames(client: SFTPClient, path: String): DirNames? {
         val entries = try {
             client.ls(path)
         } catch (e: SFTPException) {
@@ -129,11 +142,11 @@ class SftpRepository(private val sessions: SessionManager) {
             if (e.statusCode == Response.StatusCode.NO_SUCH_FILE ||
                 e.statusCode == Response.StatusCode.NO_SUCH_PATH
             ) {
-                return@onLane null
+                return null
             }
             throw e
         }
-        DirNames(
+        return DirNames(
             names = entries.mapTo(mutableSetOf()) { it.name },
             dirs = entries.filter { it.isDirectory }.mapTo(mutableSetOf()) { it.name },
         )
@@ -243,6 +256,105 @@ class SftpRepository(private val sessions: SessionManager) {
         transfer.preserveAttributes = false
         transfer.transferListener = ProgressListener(onProgress)
         transfer.upload(SourceAdapter(source), remotePath)
+    }
+
+    /**
+     * 终端快捷上传：复用当前会话既有 [connection] 开一条独立 SFTP 通道，传完只关通道不关连接。
+     *
+     * 不走 [channelFor]：那边没有缓存连接时会重新拨号，多一次握手还可能触发 MFA 追问；
+     * 也绝不碰 `ExecPool` 或向前台终端注入命令。
+     */
+    suspend fun quickUpload(
+        connection: SshConnection,
+        items: List<LocalSource>,
+        remoteDir: String = QuickUpload.REMOTE_DIR,
+        isCancelled: () -> Boolean,
+        onFileStart: (index: Int, total: Int, remoteName: String, totalBytes: Long) -> Unit,
+        onFileProgress: (index: Int, total: Int, remoteName: String, transferredBytes: Long, totalBytes: Long) -> Unit,
+    ): QuickUploadResult = withContext(Dispatchers.IO) {
+        if (items.isEmpty()) return@withContext QuickUploadResult(emptyList(), emptyList())
+        if (!connection.isConnected) throw IOException("SSH connection is not established")
+
+        val client = connection.openSftp()
+        try {
+            client.mkdirs(remoteDir)
+            val reserved = listDirNames(client, remoteDir)?.names?.toMutableSet() ?: mutableSetOf()
+            val uploaded = ArrayList<String>(items.size)
+            val failures = ArrayList<QuickUploadFailure>()
+            val transfer = client.fileTransfer
+            transfer.preserveAttributes = false
+
+            for ((index, source) in items.withIndex()) {
+                if (isCancelled()) throw TransferCancelledException()
+                val sanitized = QuickUpload.sanitizeFileName(
+                    source.name,
+                    fallback = "upload-${System.currentTimeMillis()}",
+                )
+                var reservedPath: String? = null
+                var remoteName = sanitized
+                try {
+                    val target = reserveUniqueFile(client, remoteDir, sanitized, reserved)
+                    remoteName = target.first
+                    reservedPath = target.second
+                    onFileStart(index, items.size, remoteName, source.length)
+                    transfer.transferListener = ProgressListener { transferred ->
+                        if (isCancelled()) throw TransferCancelledException()
+                        onFileProgress(index, items.size, remoteName, transferred, source.length)
+                    }
+                    transfer.upload(SourceAdapter(source), reservedPath)
+                    if (isCancelled()) throw TransferCancelledException()
+                    uploaded += reservedPath
+                } catch (e: TransferCancelledException) {
+                    reservedPath?.let { path -> runCatching { client.rm(path) } }
+                    throw e
+                } catch (e: Exception) {
+                    reservedPath?.let { path -> runCatching { client.rm(path) } }
+                    if (isCancelled()) throw TransferCancelledException()
+                    val detail = e.message?.takeIf { it.isNotBlank() } ?: e.javaClass.simpleName
+                    failures += QuickUploadFailure(remoteName, detail)
+                    if (!connection.isConnected) {
+                        for (rest in items.subList(index + 1, items.size)) {
+                            failures += QuickUploadFailure(rest.name, detail)
+                        }
+                        break
+                    }
+                }
+            }
+            QuickUploadResult(uploaded, failures)
+        } finally {
+            SshIo.quietly { client.close() }
+        }
+    }
+
+    /**
+     * 先用 `CREAT|EXCL` 原子占坑再交给 [SFTPFileTransfer.upload]，防止多终端/多设备并发上传同名文件时静默覆盖。
+     * 服务端返回 `FAILURE` 时回查一次是否存在，避免把权限不足/磁盘满误判为重名。
+     */
+    private fun reserveUniqueFile(
+        client: SFTPClient,
+        remoteDir: String,
+        sanitizedName: String,
+        reserved: MutableSet<String>,
+    ): Pair<String, String> {
+        repeat(MAX_DEDUP_ATTEMPTS) {
+            val candidate = QuickUpload.uniqueName(sanitizedName, reserved)
+            val path = QuickUpload.remotePath(candidate, remoteDir)
+            try {
+                client.open(path, EnumSet.of(OpenMode.WRITE, OpenMode.CREAT, OpenMode.EXCL)).close()
+                reserved += candidate
+                return candidate to path
+            } catch (e: SFTPException) {
+                val alreadyExists = e.statusCode == Response.StatusCode.FILE_ALREADY_EXISTS ||
+                    (e.statusCode == Response.StatusCode.FAILURE &&
+                        runCatching { client.statExistence(path) != null }.getOrDefault(false))
+                if (alreadyExists) {
+                    reserved += candidate
+                } else {
+                    throw e
+                }
+            }
+        }
+        throw IOException("Could not allocate a unique filename for $sanitizedName")
     }
 
     suspend fun download(
@@ -456,6 +568,8 @@ class SftpRepository(private val sessions: SessionManager) {
         const val MAX_EDITABLE_BYTES = 512L * 1024L
 
         private const val CHUNK_BYTES = 32 * 1024
+
+        private const val MAX_DEDUP_ATTEMPTS = 100
     }
 }
 

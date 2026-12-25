@@ -157,26 +157,82 @@ class QuickBarTest {
         )
     }
 
-    /** 默认排在最前的几格是产品定的：四格动作键（返回、命令、文件、转发）挨在一起，然后才是真按键。 */
+    /** 默认排在最前的几格是产品定的：五格动作键（返回、命令、文件、快捷上传、转发）挨在一起，然后才是真按键。 */
     @Test
-    fun `默认顺序以四格动作键打头`() {
+    fun `默认顺序以五格动作键打头`() {
         assertEquals(
-            listOf(QuickKey.Back, QuickKey.Commands, QuickKey.Files, QuickKey.Forward, QuickKey.Enter),
-            QuickBar.DEFAULT_KEYS.take(5),
+            listOf(
+                QuickKey.Back,
+                QuickKey.Commands,
+                QuickKey.Files,
+                QuickKey.QuickUpload,
+                QuickKey.Forward,
+                QuickKey.Enter,
+            ),
+            QuickBar.DEFAULT_KEYS.take(6),
         )
     }
 
     /**
-     * 动作键（返回 / 命令 / 文件 / 转发）不能有键帽文字。
+     * 动作键（返回 / 命令 / 文件 / 快捷上传 / 转发）不能有键帽文字。
      *
      * 有 [QuickKey.label] 的键在 UI 里走的是「键帽画什么就发什么」那条兜底分支，
-     * 给动作键配上文字 = 按下去往终端里发一个字符，而不是打开文件页。
+     * 给动作键配上文字 = 按下去往终端里发一个字符，而不是打开对应功能。
      */
     @Test
     fun `动作键不带键帽文字`() {
-        listOf(QuickKey.Back, QuickKey.Commands, QuickKey.Files, QuickKey.Forward).forEach {
+        listOf(QuickKey.Back, QuickKey.Commands, QuickKey.Files, QuickKey.QuickUpload, QuickKey.Forward).forEach {
             assertEquals(null, it.label)
         }
+    }
+
+    @Test
+    fun `老配置首次升级自动在文件后补上快捷上传`() {
+        assertEquals(
+            slotsOf(QuickKey.Back, QuickKey.Commands, QuickKey.Files, QuickKey.QuickUpload, QuickKey.Forward, QuickKey.Enter),
+            QuickBar.decodeSlots("back,cmd,files,forward,enter", migrated = emptySet()),
+        )
+    }
+
+    @Test
+    fun `老配置没有文件键时快捷上传补在末尾且不覆盖自定义键顺序`() {
+        val custom = QuickCustomKey("u1", "c1", "claude")
+        assertEquals(
+            listOf(
+                QuickSlot.Preset(QuickKey.Back),
+                QuickSlot.Preset(QuickKey.Forward),
+                QuickSlot.Preset(QuickKey.QuickUpload),
+                QuickSlot.Custom(custom),
+            ),
+            QuickBar.decodeSlots("back,forward", customs = listOf(custom), migrated = emptySet()),
+        )
+    }
+
+    @Test
+    fun `已迁移或主动移除后不再自动塞回快捷上传`() {
+        assertEquals(
+            slotsOf(QuickKey.Back, QuickKey.Files, QuickKey.Forward),
+            QuickBar.decodeSlots("back,files,forward", migrated = QuickBar.MIGRATION_IDS),
+        )
+    }
+
+    @Test
+    fun `已清空的快捷栏升级时不强行插入新键`() {
+        assertTrue(QuickBar.decodeSlots("", migrated = emptySet()).isEmpty())
+    }
+
+    @Test
+    fun `迁移记录往返编码`() {
+        val ids = setOf("quick_upload", "another")
+        assertEquals(ids, QuickBar.decodeMigrated(QuickBar.encodeMigrated(ids)))
+        assertTrue(QuickBar.decodeMigrated(null).isEmpty())
+        assertTrue(QuickBar.decodeMigrated("").isEmpty())
+    }
+
+    @Test
+    fun `已有快捷上传时不重复插入`() {
+        val original = slotsOf(QuickKey.Back, QuickKey.QuickUpload, QuickKey.Files)
+        assertEquals(original, QuickBar.insertIfMissing(original, QuickKey.QuickUpload, after = QuickKey.Files))
     }
 
     /** id 是落盘用的：撞了就是两格键互相顶掉对方，用户排好的顺序会莫名少一格。 */

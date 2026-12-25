@@ -1,6 +1,8 @@
 package net.lighttools.lightmux.ui.terminal
 
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -25,6 +27,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.lifecycle.viewmodel.initializer
+import androidx.lifecycle.viewmodel.viewModelFactory
 import kotlinx.coroutines.launch
 import net.lighttools.lightmux.LightmuxApp
 import net.lighttools.lightmux.R
@@ -59,9 +64,31 @@ fun TerminalScreen(
     val app = context.applicationContext as LightmuxApp
     val state = rememberTerminalHostState(handle)
     val sessionState by handle.state.collectAsState()
+    val quickUploadVm: QuickUploadViewModel = viewModel(
+        key = "quickUpload:${handle.id}",
+        factory = viewModelFactory {
+            initializer { QuickUploadViewModel(app.sftpRepository, app.contentResolver) }
+        },
+    )
+    // 复用 SFTP 上传的文件选择器（支持单选/多选）；选完不直接 inject 命令，走当前会话的带外 SFTP 通道
+    val quickUploadPicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris ->
+        if (uris.isNotEmpty()) quickUploadVm.upload(handle, uris)
+    }
     // 初值取同步快照：拿默认值垫一帧会让快捷栏先闪一下默认键位再跳到用户排好的那套
     val settings by app.settingsStore.settings
         .collectAsState(initial = remember { app.settingsStore.blockingSnapshot() })
+
+    // 上传完成后把转义好的远端路径粘贴到当前会话命令行（不发送回车）
+    LaunchedEffect(quickUploadVm.pendingPaste) {
+        val text = quickUploadVm.pendingPaste ?: return@LaunchedEffect
+        val emulator = state.view?.mEmulator ?: handle.session.emulator ?: return@LaunchedEffect
+        state.stopSelection()
+        emulator.paste(text)
+        quickUploadVm.consumePendingPaste()
+        state.showKeyboard()
+    }
 
     // failure 是普通字段，但它一定在状态翻成 Disconnected 之前写好（SshTransport 先赋值再 onClosed），
     // 所以跟着 sessionState 一起读是安全的。
@@ -101,6 +128,7 @@ fun TerminalScreen(
         modifier = modifier.fillMaxSize().imePadding(),
         bottomBar = {
             Column {
+                QuickUploadBar(vm = quickUploadVm)
                 // 嗅到的端口贴在快捷栏上方，而不是弹个对话框：终端里刚起来的服务
                 // 多半还要接着看日志，把屏幕挡掉是本末倒置。
                 PortHintBar(state = state, hostId = handle.host.id, onOpenWeb = onOpenWeb)
@@ -111,6 +139,14 @@ fun TerminalScreen(
                     commands = settings.quickCommands,
                     onBack = onBack,
                     onFiles = onOpenFiles,
+                    onQuickUpload = {
+                        when {
+                            quickUploadVm.isUploading -> Unit
+                            !handle.connection.isConnected || sessionState != SessionState.Connected ->
+                                quickUploadVm.reportNotConnected()
+                            else -> quickUploadPicker.launch(arrayOf(QUICK_UPLOAD_MIME))
+                        }
+                    },
                     onForward = onOpenForward,
                     // 用 Application 的作用域：改完顺手退出终端页时，写盘不该跟着页面一起被取消
                     onSlotsChange = { app.scope.launch { app.settingsStore.setQuickSlots(it) } },
@@ -273,3 +309,5 @@ private fun ConnectionFailureBanner(
         )
     }
 }
+
+private const val QUICK_UPLOAD_MIME = "*/*"

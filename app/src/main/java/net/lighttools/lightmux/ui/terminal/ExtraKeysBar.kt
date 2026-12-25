@@ -18,6 +18,7 @@ import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.SettingsEthernet
 import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.filled.UploadFile
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LocalMinimumInteractiveComponentSize
 import androidx.compose.material3.MaterialTheme
@@ -85,6 +86,7 @@ fun ExtraKeysBar(
     commands: List<QuickCommand>,
     onBack: () -> Unit,
     onFiles: () -> Unit,
+    onQuickUpload: () -> Unit,
     onForward: () -> Unit,
     onSlotsChange: (List<QuickSlot>) -> Unit,
     onCustomKeysChange: (List<QuickCustomKey>) -> Unit,
@@ -152,7 +154,9 @@ fun ExtraKeysBar(
                             },
                             widthDp = keyWidthDp,
                             onClick = {
-                                slot.dispatch(state, onBack, onFiles, onForward) { sheet = QuickSheet.Commands }
+                                slot.dispatch(state, onBack, onFiles, onQuickUpload, onForward) {
+                                    sheet = QuickSheet.Commands
+                                }
                             },
                         )
                     }
@@ -206,11 +210,12 @@ private fun QuickSlot.dispatch(
     state: TerminalHostState,
     onBack: () -> Unit,
     onFiles: () -> Unit,
+    onQuickUpload: () -> Unit,
     onForward: () -> Unit,
     onCommands: () -> Unit,
 ) {
     when (this) {
-        is QuickSlot.Preset -> key.dispatch(state, onBack, onFiles, onForward, onCommands)
+        is QuickSlot.Preset -> key.dispatch(state, onBack, onFiles, onQuickUpload, onForward, onCommands)
 
         is QuickSlot.Custom -> if (key.keys) {
             KeyNotation.parse(key.text)?.let(state::sendKeys)
@@ -231,6 +236,7 @@ private fun QuickKey.dispatch(
     state: TerminalHostState,
     onBack: () -> Unit,
     onFiles: () -> Unit,
+    onQuickUpload: () -> Unit,
     onForward: () -> Unit,
     onCommands: () -> Unit,
 ) {
@@ -243,6 +249,7 @@ private fun QuickKey.dispatch(
         QuickKey.Back -> onBack()
         QuickKey.Commands -> onCommands()
         QuickKey.Files -> onFiles()
+        QuickKey.QuickUpload -> onQuickUpload()
         QuickKey.Forward -> onForward()
         QuickKey.Enter -> state.sendKeyCode(KeyEvent.KEYCODE_ENTER)
         QuickKey.Esc -> state.sendKeyCode(KeyEvent.KEYCODE_ESCAPE)
@@ -296,13 +303,16 @@ internal fun QuickKeyCap(
         if (label != null) {
             CapLabel(label, active, widthDp)
         } else {
-            // 「返回」「命令」「文件」「转发」是动作不是按键，画符号说不清，用图标
+            // 「返回」「命令」「文件」「快捷上传」「转发」是动作不是按键，画符号说不清，用图标
             when (key) {
                 QuickKey.Back ->
                     CapIcon(Icons.AutoMirrored.Filled.ArrowBack, stringResource(R.string.back), widthDp)
 
                 QuickKey.Files ->
                     CapIcon(Icons.Filled.Folder, stringResource(R.string.files), widthDp)
+
+                QuickKey.QuickUpload ->
+                    CapIcon(Icons.Filled.UploadFile, stringResource(R.string.quick_upload), widthDp)
 
                 QuickKey.Forward ->
                     CapIcon(
